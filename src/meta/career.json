@@ -1,0 +1,246 @@
+{
+ "promise": "Skills nobody can check do not get you hired. Learn to turn what you built into evidence, to defend a design aloud, and to choose what to study next.",
+ "minutes": 70,
+ "prereqs": [
+  "evals",
+  "safety",
+  "reliability"
+ ],
+ "outcomes": [
+  "Read a job posting for its duties and map each one to evidence you can show",
+  "Produce an eval report, a failure analysis and a safe live demo from one project",
+  "Write a case study about real work without exposing private code, data or weaknesses",
+  "Answer a system design question in seven moves, with sizing, failures and trade-offs",
+  "Handle a take-home task and read a research paper without losing days",
+  "Pick your next three topics and a 90 day plan with something to show at each step"
+ ],
+ "quiz": [
+  {
+   "q": "Your portfolio project answers questions well in your screenshots. You have one free weekend. What adds the most for a reviewer?",
+   "options": [
+    "Add an agent framework and a second vector database",
+    "Write an eval report with cases, ranges and open failures",
+    "Redesign the chat page and record a polished video",
+    "Add three more example screenshots of good answers"
+   ],
+   "answer": 1,
+   "why": "A reviewer cannot tell from good examples how often the system fails. A report they can check answers that doubt. New tools and more screenshots add claims, not evidence."
+  },
+  {
+   "q": "You fixed a fault in your employer's app and want to write about it. You have removed all names. What is still needed before publishing?",
+   "options": [
+    "Nothing, since a text without names cannot identify anyone",
+    "A link to the fixed commit so readers can verify the work",
+    "A disclaimer saying that all the opinions are your own",
+    "Written permission, and no unfixed weaknesses in the text"
+   ],
+   "answer": 3,
+   "why": "Removing names is not permission, and a description can still identify a company or expose an open weakness. A commit link leaks exactly what you removed. A disclaimer protects nobody whose data or system is described."
+  },
+  {
+   "q": "In a design interview you are asked to build an assistant over company documents. What do you do first?",
+   "options": [
+    "Ask who reads what, and what the worst wrong answer is",
+    "Pick the embedding model and the vector database to use",
+    "Draw an agent that decides which documents to open",
+    "Estimate the number of GPU servers needed for peak load"
+   ],
+   "answer": 0,
+   "why": "Permissions and harm change the whole design. Choosing parts first means defending choices with no requirement behind them. Sizing matters, but after you know what is being built."
+  },
+  {
+   "q": "Your refund helper's payment call times out. You do not know whether the money was sent. What is the right next step?",
+   "options": [
+    "Send a new payment with a new key, so it cannot be ignored",
+    "Ask the model to decide whether the payment likely worked",
+    "Retry with the same idempotency key, or look up its status",
+    "Mark the request refunded and let the customer complain"
+   ],
+   "answer": 2,
+   "why": "The same key lets the provider recognise a repeat, so a retry is safe. A new key can pay twice. The model knows nothing about what the payment system did."
+  },
+  {
+   "q": "A take-home brief says about 4 hours. You have a free week. Which plan is best?",
+   "options": [
+    "Use the whole week and add every feature you can think of",
+    "Spend about the stated time, test it, and list what you left out",
+    "Spend one hour and explain that real work needs a full team",
+    "Spend the week, then say in the README that it took 4 hours"
+   ],
+   "answer": 1,
+   "why": "Reviewers judge your choices under the stated limit. A small tested solution with honest notes is easier to review. Overstating or hiding the time is a claim that a follow-up question can break."
+  },
+  {
+   "q": "A new model tops a public benchmark this week. How do you decide whether to switch your product to it?",
+   "options": [
+    "Switch now, because a higher score means better answers",
+    "Wait a year, since new models are always less reliable",
+    "Run your own eval cases and compare quality, price and speed",
+    "Ask the new model whether it suits your kind of product"
+   ],
+   "answer": 2,
+   "why": "A public score measures other tasks and may include data the model saw. Your cases measure your task. Waiting by rule ignores real gains, and a model's opinion of itself is not a measurement."
+  },
+  {
+   "q": "A posting titled AI Engineer asks for planning software, SQL and finance process knowledge. What is the sensible reading?",
+   "options": [
+    "The title is wrong, so the company can safely be ignored",
+    "All AI engineering jobs now require knowledge of finance",
+    "Apply with a model training project to show real AI depth",
+    "It is a finance systems job, so judge it by the duties listed"
+   ],
+   "answer": 3,
+   "why": "Titles are used loosely. The duties tell you what you would do every day and which evidence fits. A model training project answers a question this posting did not ask."
+  },
+  {
+   "q": "Your goal is agent work. You have never built an eval or called a model from code. What should you study first?",
+   "options": [
+    "Model calls from code, because the later topics rest on it",
+    "Multi-agent patterns, because they match your stated goal",
+    "Fine-tuning, because it gives you the most control later",
+    "An agent framework, because it hides the basic details"
+   ],
+   "answer": 0,
+   "why": "Agents are loops of model calls judged by evals. Without the base you cannot tell why a run failed. A framework hides the very details you will need to debug."
+  }
+ ],
+ "cards": [
+  {
+   "term": "Portfolio evidence",
+   "def": "Something a stranger can check: a report with numbers, a reproduced failure, a working demo."
+  },
+  {
+   "term": "Failure analysis",
+   "def": "A short account of one fault: what a user saw, how you reproduced it, the cause, the fix and the numbers before and after."
+  },
+  {
+   "term": "Case study",
+   "def": "The story of a problem and what you did about it, written so that nothing private can be learned from it."
+  },
+  {
+   "term": "Blameless write-up",
+   "def": "Describes how the system let a fault through, without blaming the person who wrote the code."
+  },
+  {
+   "term": "System design interview",
+   "def": "A conversation where you turn a vague request into a design and defend it."
+  },
+  {
+   "term": "Seven moves",
+   "def": "Users and harm, success numbers, size, simplest design, walk a failure, prove quality, trade-offs."
+  },
+  {
+   "term": "Little's law",
+   "def": "Calls in progress equals arrival rate times the time each call takes."
+  },
+  {
+   "term": "Workflow versus agent",
+   "def": "A workflow follows steps you wrote. An agent chooses its next step. Use the workflow when you can draw the path."
+  },
+  {
+   "term": "Take-home task",
+   "def": "A small project done on your own for a hiring process. Judged on choices and clarity more than size."
+  },
+  {
+   "term": "Three-pass reading",
+   "def": "Skim for minutes, read for up to an hour, rebuild only the papers you will use."
+  },
+  {
+   "term": "Forward deployed engineer",
+   "def": "An engineer who builds and ships solutions directly with a customer."
+  }
+ ],
+ "links": [
+  {
+   "title": "LinkedIn Jobs on the Rise 2026, United States",
+   "url": "https://www.linkedin.com/pulse/linkedin-jobs-rise-2026-25-fastest-growing-roles-us-linkedin-news-dlb1c",
+   "type": "article",
+   "level": "beginner",
+   "why": "AI engineer is first on the list, with common skills, median experience and where people move from. Read it for a realistic picture."
+  },
+  {
+   "title": "AI Engineer roadmap (roadmap.sh)",
+   "url": "https://roadmap.sh/ai-engineer",
+   "type": "tool",
+   "level": "beginner",
+   "why": "A clickable topic map. Use it as a checklist to find gaps, not as an order you must follow."
+  },
+  {
+   "title": "Your AI Product Needs Evals (Hamel Husain)",
+   "url": "https://hamel.dev/blog/posts/evals/",
+   "type": "article",
+   "level": "intermediate",
+   "why": "A worked story of building evals for a real assistant. Read it before writing your first eval report."
+  },
+  {
+   "title": "Postmortem culture (Google SRE book)",
+   "url": "https://sre.google/sre-book/postmortem-culture/",
+   "type": "book",
+   "level": "beginner",
+   "why": "How to describe a failure without blaming people. Useful for your failure analyses."
+  },
+  {
+   "title": "Removing sensitive data from a repository (GitHub)",
+   "url": "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "Why deleting a file is not enough. Read it before you publish anything that started as work code."
+  },
+  {
+   "title": "Guidance on AI use for candidates (Anthropic)",
+   "url": "https://www.anthropic.com/candidate-ai-guidance",
+   "type": "article",
+   "level": "beginner",
+   "why": "One company's clear rules for applications, take-homes and interviews. A reminder to check every company's rules."
+  },
+  {
+   "title": "Why and how we do work trials (Linear)",
+   "url": "https://linear.app/now/why-and-how-we-do-work-trials-at-linear",
+   "type": "article",
+   "level": "beginner",
+   "why": "A 2023 account of what one hiring team looks for in a paid trial: how you think, drive work and communicate."
+  },
+  {
+   "title": "Building effective agents (Anthropic)",
+   "url": "https://www.anthropic.com/research/building-effective-agents",
+   "type": "article",
+   "level": "intermediate",
+   "why": "The difference between workflows and agents, with common patterns. A good source for design interview reasoning."
+  },
+  {
+   "title": "Patterns for building LLM-based systems (Eugene Yan)",
+   "url": "https://eugeneyan.com/writing/llm-patterns/",
+   "type": "article",
+   "level": "intermediate",
+   "why": "Evals, retrieval, caching, guardrails and feedback in one long survey. Older examples, lasting patterns."
+  },
+  {
+   "title": "How to Read a Paper (S. Keshav)",
+   "url": "https://web.stanford.edu/class/ee384m/Handouts/HowtoReadPaper.pdf",
+   "type": "paper",
+   "level": "beginner",
+   "why": "A very short paper on the three-pass method. Read it before your next research paper."
+  },
+  {
+   "title": "Neural Networks: Zero to Hero (Andrej Karpathy)",
+   "url": "https://karpathy.ai/zero-to-hero.html",
+   "type": "course",
+   "level": "intermediate",
+   "why": "Free video course that builds networks and a small language model from nothing. Start here for ML depth."
+  },
+  {
+   "title": "Companion repository for AI Engineering (Chip Huyen)",
+   "url": "https://github.com/chiphuyen/aie-book",
+   "type": "repo",
+   "level": "intermediate",
+   "why": "Notes and resources around a well known book on building with foundation models."
+  },
+  {
+   "title": "OWASP Top 10 for LLM applications",
+   "url": "https://genai.owasp.org/llm-top-10/",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "A shared list of risks, 2025 edition when checked. Use it to organise a red team suite for your portfolio."
+  }
+ ]
+}

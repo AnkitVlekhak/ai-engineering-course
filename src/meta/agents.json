@@ -1,0 +1,257 @@
+{
+ "promise": "Tools let a model do things, and that is where both the value and the danger begin. Learn to build the loop yourself, decide when you should not, and design it so that even a fooled model cannot do harm.",
+ "minutes": 65,
+ "prereqs": [
+  "model-apis",
+  "context"
+ ],
+ "outcomes": [
+  "Explain and build the tool calling loop in plain Python, with a fake model for tests",
+  "Design tools with clear names, strict arguments and errors that a model can use",
+  "Choose between fixed code, a workflow and an agent, and defend the choice",
+  "Stop a run with step, token, time and repeat limits, and pause it for human approval",
+  "Make write tools safe to repeat, and keep planted instructions from turning into stolen data",
+  "Build a small MCP server and client, and say what MCP does not protect you from"
+ ],
+ "quiz": [
+  {
+   "q": "Your agent must read the signed-in user's meter readings. How should the tool learn which user it is?",
+   "options": [
+    "Add a user_id argument and tell the model always to use the current one",
+    "Add a user_id argument and check that it looks like a valid id",
+    "Take the id from the login session in your code and offer no such argument",
+    "Put the id in the system prompt and ask the model to copy it exactly"
+   ],
+   "answer": 2,
+   "why": "The session is the only source the model cannot influence. A valid-looking id can still belong to someone else, so checking its format is tempting but proves nothing about ownership."
+  },
+  {
+   "q": "In the logs, 97% of runs of your support agent call the same three tools in the same order. What is the best next step?",
+   "options": [
+    "Write those three steps as fixed code and send unusual cases elsewhere",
+    "Raise the step limit so that the other 3% can finish their work too",
+    "Add an example of the usual order to the prompt so it reaches 100%",
+    "Split the three tools between three agents, each an expert in one"
+   ],
+   "answer": 0,
+   "why": "A path you can predict belongs in code: cheaper, faster and testable. An example in the prompt is tempting and may help, but you still pay a model to rediscover a known path, with no guarantee."
+  },
+  {
+   "q": "A booking tool times out after 5 seconds. The agent loop retries it, and the user sometimes gets two bookings. What fixes the cause?",
+   "options": [
+    "Raise the timeout to 30 seconds so the first try nearly always finishes",
+    "Tell the model in the prompt never to book the same day twice",
+    "Remove the retry and tell the user that the booking has failed",
+    "Send a key with each booking and let the database accept that key once"
+   ],
+   "answer": 3,
+   "why": "A timeout does not tell you whether the write happened, so the write must be safe to repeat. A longer timeout only makes the problem rarer. Removing the retry is worse: you may report a failure for a booking that exists."
+  },
+  {
+   "q": "An agent reads incoming email and private files. You removed its send_email tool. The app shows its answers as formatted text, including images. Can data still leak?",
+   "options": [
+    "No, because without a send tool the model has no way to reach the network",
+    "Yes, an injected order can place data in an image address that the app loads",
+    "No, because the model provider removes hidden orders from the email first",
+    "Yes, but only when the attacker also has an account in your application"
+   ],
+   "answer": 1,
+   "why": "The answer itself is a way out: loading an image sends its address, with any data in it, to the attacker's server. The first option is tempting because the tool list looks safe, but your app makes the request, not the model."
+  },
+  {
+   "q": "Each step of a 12-step run is right about 95% of the time. You allow two retries for each step, but nothing checks the results. What do you gain?",
+   "options": [
+    "Almost nothing, because no retry starts unless something notices a mistake",
+    "About 99% for the whole run, because three tries nearly always succeed",
+    "A run that is slower but always stops before it gives a wrong answer",
+    "The same result as moving to a model that is right 98% of the time"
+   ],
+   "answer": 0,
+   "why": "A retry needs a signal. Without a check, a wrong step looks like a right one and the run continues. The 99% option would need a check that sees every mistake."
+  },
+  {
+   "q": "You want to use a public MCP server in your team's editor. Its delete tool is marked readOnlyHint: true. What do you do?",
+   "options": [
+    "Allow the tool, because the specification requires hints to be accurate",
+    "Allow the tool, but ask the model to confirm before every deletion",
+    "Treat the hint as a claim, read the code, and limit what the server can reach",
+    "Refuse all MCP servers, because the protocol has no approval step"
+   ],
+   "answer": 2,
+   "why": "The specification says to treat annotations as untrusted unless the server is trusted. A local server runs with your permissions, so its code and its access matter more than its labels. Refusing everything is tempting, but approval lives in your host and works well with MCP."
+  },
+  {
+   "q": "Your approval dialog says: 'The assistant wants to send your electrician a short summary. Allow?' The sentence was written by the model. What is wrong?",
+   "options": [
+    "Nothing, because a person makes the final decision before anything is sent",
+    "It should appear before every tool call, not only before sending data",
+    "It is too long, so people will press Allow without reading the sentence",
+    "It must show the real address and content taken from the checked arguments"
+   ],
+   "answer": 3,
+   "why": "A fooled model can describe one action and request another. Only the actual arguments show what will happen. The first option is tempting, but a person who sees a false description has not really approved the action."
+  },
+  {
+   "q": "A teammate proposes five cooperating agents to answer questions about an electricity bill. Which reply is the most useful?",
+   "options": [
+    "Good idea, because each agent will be more accurate in its own field",
+    "Agree if the total cost is lower than one call to a very large model",
+    "First show where one fixed workflow fails, since these steps are known",
+    "Agree, but let the agents vote so that mistakes cancel each other out"
+   ],
+   "answer": 2,
+   "why": "The steps are known and depend on the same bill, which is where many agents help least and cost most. Voting is tempting, but agents that share a model and a misleading input tend to make the same mistake."
+  }
+ ],
+ "cards": [
+  {
+   "term": "Tool call",
+   "def": "A small piece of JSON in which the model asks your code to run a named function. The model never runs anything itself."
+  },
+  {
+   "term": "Agent",
+   "def": "A model in a loop with tools that chooses its own next step until something stops it."
+  },
+  {
+   "term": "Workflow",
+   "def": "A system where your code fixes the path and models fill in some of the steps."
+  },
+  {
+   "term": "ReAct",
+   "def": "A pattern that mixes reasoning with actions: think, act, look at the result, think again."
+  },
+  {
+   "term": "Orchestrator and workers",
+   "def": "A planner model splits a task into parts that were not known before, gives them to workers, and joins the results."
+  },
+  {
+   "term": "Evaluator loop",
+   "def": "One step writes and another checks and gives feedback, for a limited number of rounds."
+  },
+  {
+   "term": "Stop reason of a run",
+   "def": "Why the loop ended: done, step limit, token budget, time, repeated call or approval needed. Your product must react differently to each."
+  },
+  {
+   "term": "Idempotent",
+   "def": "Doing it again with the same request has the same effect as doing it once. It makes retries safe."
+  },
+  {
+   "term": "Indirect prompt injection",
+   "def": "An order to the model hidden in a document, web page or tool result that the user did not write."
+  },
+  {
+   "term": "Lethal trifecta",
+   "def": "Private data, untrusted text and a way to send data out, together in one agent. Remove any one to stop the theft."
+  },
+  {
+   "term": "Least privilege",
+   "def": "Give each tool only the power it needs for its job, and enforce it below the model."
+  },
+  {
+   "term": "MCP",
+   "def": "Model Context Protocol, an open standard that lets AI applications connect to servers offering tools, resources and prompts."
+  },
+  {
+   "term": "MCP host, client, server",
+   "def": "The host is the AI application. It makes one client for each connection. A server is the program that offers the tools."
+  },
+  {
+   "term": "pass^k",
+   "def": "The chance that an agent succeeds in all of k attempts at a task. It shows consistency, which an average hides."
+  }
+ ],
+ "links": [
+  {
+   "title": "Building effective agents",
+   "url": "https://www.anthropic.com/research/building-effective-agents",
+   "type": "article",
+   "level": "beginner",
+   "why": "The clearest short text on workflows and agents, with each pattern drawn. Read it first. The page itself notes that its tool landscape is from 2024; the ideas have lasted."
+  },
+  {
+   "title": "How We Build Effective Agents: Barry Zhang, Anthropic",
+   "url": "https://www.youtube.com/watch?v=D7_ipDqhtwk",
+   "type": "video",
+   "level": "beginner",
+   "why": "A 15-minute conference talk with the same message: do not build agents for everything, keep them simple, and look at the task from the agent's side."
+  },
+  {
+   "title": "Function calling guide, OpenAI",
+   "url": "https://developers.openai.com/api/docs/guides/function-calling",
+   "type": "docs",
+   "level": "beginner",
+   "why": "The exact message formats, strict mode, parallel calls and advice on writing definitions. Keep it open when you replace the fake model with a real one."
+  },
+  {
+   "title": "Define tools, Claude documentation",
+   "url": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools",
+   "type": "docs",
+   "level": "beginner",
+   "why": "A good and a poor tool description side by side, with the reasons. Read it before you write your second tool."
+  },
+  {
+   "title": "Writing effective tools for agents",
+   "url": "https://www.anthropic.com/research/writing-tools-for-agents",
+   "type": "article",
+   "level": "intermediate",
+   "why": "How to test and improve tools with evals, return less text and write useful errors. Read it when your agent keeps choosing the wrong tool."
+  },
+  {
+   "title": "The lethal trifecta for AI agents",
+   "url": "https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/",
+   "type": "article",
+   "level": "beginner",
+   "why": "Ten minutes that will change how you review any agent design, with a list of real products that were affected."
+  },
+  {
+   "title": "Design Patterns for Securing LLM Agents against Prompt Injections",
+   "url": "https://arxiv.org/abs/2506.08837",
+   "type": "paper",
+   "level": "advanced",
+   "why": "Design patterns that limit what an injected order can cause, with case studies. Read it before an agent touches outside text in production."
+  },
+  {
+   "title": "LLM06: Excessive Agency, OWASP",
+   "url": "https://genai.owasp.org/llmrisk/llm062025-excessive-agency/",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "A checklist of ways to give a model too much power, and how to take it back. Useful in a design review."
+  },
+  {
+   "title": "MCP architecture overview",
+   "url": "https://modelcontextprotocol.io/docs/2026-07-28/learn/architecture",
+   "type": "docs",
+   "level": "beginner",
+   "why": "Hosts, clients, servers and the messages between them, for the current version of the protocol."
+  },
+  {
+   "title": "MCP Python SDK documentation",
+   "url": "https://py.sdk.modelcontextprotocol.io/",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "Servers, clients, tests and deployment for version 2. Read the 'What's new in v2' page if an older tutorial does not run."
+  },
+  {
+   "title": "AI Agents Course, Hugging Face",
+   "url": "https://huggingface.co/learn/agents-course/unit0/introduction",
+   "type": "course",
+   "level": "beginner",
+   "why": "A free course that goes from the basics to several frameworks and a tested final project. Take it if you learn best by exercises."
+  },
+  {
+   "title": "ReAct: Synergizing Reasoning and Acting in Language Models",
+   "url": "https://arxiv.org/abs/2210.03629",
+   "type": "paper",
+   "level": "intermediate",
+   "why": "The paper behind the think, act, observe loop. The example runs in it are easy to follow."
+  },
+  {
+   "title": "How we built our multi-agent research system",
+   "url": "https://www.anthropic.com/research/multi-agent-research-system",
+   "type": "article",
+   "level": "advanced",
+   "why": "Real gains, real costs and the problems found in production. Read it before you propose more than one agent."
+  }
+ ]
+}

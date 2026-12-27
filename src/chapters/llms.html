@@ -1,0 +1,387 @@
+<p>A user of a travel chatbot asks the same question twice and gets two different answers. One of them contains a price that appears nowhere on their ticket. The bill for Hindi users is higher than for English users, and nobody can say why. These surprises come from how a language model works. Once you can picture the machine, you can predict them and design around them.</p>
+<p>You do not need the mathematics of training to be a good AI engineer. You do need a clear picture of what happens between "text goes in" and "text comes out". The parts are tokens, prediction, attention, training, context and sampling. Together they explain why models invent things, and how to choose one.</p>
+
+<h2>A model reads tokens, not words</h2>
+<p>A language model never sees letters or words. A program called a <b>tokenizer</b> first cuts your text into <b>tokens</b>, which are small pieces of text that each have a number. The model only ever works with those numbers. Limits, prices and speed are all counted in tokens, so this is the unit you budget in.</p>
+<p>Many tokenizers are built with <b>byte-pair encoding</b> (BPE), an old compression method that <a href="https://arxiv.org/abs/1508.07909">Sennrich, Haddow and Birch</a> adapted for machine translation in 2015. A common version starts with every byte (the unit computers store text in) as its own token. Find the pair of neighbouring tokens that appears most often in a large sample of text. Join that pair into one new token. Repeat, tens of thousands of times. Frequent words end up as one token. Rare words stay split into several pieces. Here is the whole algorithm, run on an invented one-line training text:</p>
+<pre><code class="lang-python">from collections import Counter
+
+def train(text: str, merges: int):
+    ids = list(text.encode("utf-8"))        # start from raw bytes: 256 base tokens
+    vocab = {i: bytes([i]) for i in range(256)}
+    rules = []                               # the merges, in the order they were learned
+    for new_id in range(256, 256 + merges):
+        pairs = Counter(zip(ids, ids[1:]))
+        if not pairs:
+            break
+        (a, b), n = pairs.most_common(1)[0]  # the most frequent neighbour pair
+        if n &lt; 2:
+            break                            # nothing repeats any more
+        ids = merge(ids, a, b, new_id)
+        rules.append((a, b))
+        vocab[new_id] = vocab[a] + vocab[b]
+    return rules, vocab
+
+def merge(ids, a, b, new_id):
+    out, i = [], 0
+    while i &lt; len(ids):
+        if i + 1 &lt; len(ids) and ids[i] == a and ids[i + 1] == b:
+            out.append(new_id); i += 2
+        else:
+            out.append(ids[i]); i += 1
+    return out
+
+def encode(text: str, rules):
+    ids = list(text.encode("utf-8"))
+    for n, (a, b) in enumerate(rules):       # replay the merges, oldest first
+        ids = merge(ids, a, b, 256 + n)
+    return ids
+
+corpus = "low fare. low price. slow down. follow the signs. low season."
+rules, vocab = train(corpus, merges=6)
+for s in ["low cost", "kam cost"]:
+    ids = encode(s, rules)
+    print(s, "-&gt;", [vocab[i].decode() for i in ids], len(ids), "tokens")</code></pre>
+<pre><code class="lang-text">low cost -&gt; ['low ', 'c', 'o', 's', 't'] 5 tokens
+kam cost -&gt; ['k', 'a', 'm', ' ', 'c', 'o', 's', 't'] 8 tokens</code></pre>
+<p>Three functions do the work. <code>train</code> counts every pair of neighbouring tokens, joins the most common pair under a new number, and saves that rule. <code>merge</code> does the joining. <code>encode</code> cuts new text by applying the saved rules in the same order.</p>
+<p>The training text was full of "low", so "low " became one token. It never contained "kam" (Hindi for "low", written in Latin letters), so that word stays in pieces. Same meaning, more tokens. The lab lets you watch it happen.</p>
+
+<div class="lab" data-lab="llms-bpe" data-title="Build a tokenizer and watch a language get expensive" data-goal="Move the merges slider from 0 upward. Then load the Hindi sample, and switch the training text. Notice which language each merge helps."></div>
+
+<h3>What Hindi and Hinglish cost on a real tokenizer</h3>
+<p>Here is a similar, slightly longer message measured with <code>tiktoken</code>, OpenAI's open-source tokenizer library, on two real encodings. The sentences are invented. The counts are real output. Hinglish means Hindi, often mixed with English words, written in Latin letters. Devanagari is the script Hindi is normally written in.</p>
+<pre><code class="lang-python">import tiktoken
+
+pairs = [
+ ("English",  "My train is late. What should I do? "
+              "I have been waiting for two hours and I am very tired. Is this normal?"),
+ ("Hinglish", "Meri train late hai. Mujhe kya karna chahiye? Main do ghante se "
+              "intezaar kar raha hoon aur bahut thak gaya hoon. Kya yeh normal hai?"),
+ ("Hindi",    "मेरी ट्रेन लेट है। मुझे क्या करना चाहिए? मैं दो घंटे से "
+              "इंतज़ार कर रहा हूँ और बहुत थक गया हूँ। क्या यह सामान्य है?"),
+]
+for name in ["cl100k_base", "o200k_base"]:
+    enc = tiktoken.get_encoding(name)
+    for label, s in pairs:
+        tokens = len(enc.encode(s))
+        print(name, label, "chars:", len(s), "tokens:", tokens, "chars/4:", len(s) / 4)</code></pre>
+<div class="tablewrap"><table>
+<thead><tr><th>Encoding</th><th>Text</th><th>Characters</th><th>Real tokens</th><th>Guess (chars / 4)</th><th>Cost against English</th></tr></thead>
+<tbody>
+<tr><td>cl100k_base (older)</td><td>English</td><td>106</td><td>27</td><td>26.5</td><td>1.00</td></tr>
+<tr><td>cl100k_base</td><td>Hinglish</td><td>132</td><td>46</td><td>33.0</td><td>1.70</td></tr>
+<tr><td>cl100k_base</td><td>Hindi</td><td>114</td><td>115</td><td>28.5</td><td>4.26</td></tr>
+<tr><td>o200k_base (newer)</td><td>English</td><td>106</td><td>27</td><td>26.5</td><td>1.00</td></tr>
+<tr><td>o200k_base</td><td>Hinglish</td><td>132</td><td>43</td><td>33.0</td><td>1.59</td></tr>
+<tr><td>o200k_base</td><td>Hindi</td><td>114</td><td>34</td><td>28.5</td><td>1.26</td></tr>
+</tbody></table></div>
+<ul>
+<li><b>The same language can be cheap or dear, depending on the tokenizer.</b> Hindi cost 4.3 times English on the older encoding and 1.3 times on the newer one. Each model family has its own tokenizer, and a new model version can change it. Anthropic's glossary notes that its newer tokenizer produces about 30 percent more tokens for the same text than its earlier one (<a href="https://platform.claude.com/docs/en/about-claude/glossary">Claude glossary</a>, checked December 2026).</li>
+<li><b>Hinglish can cost more than Hindi.</b> On the newer encoding, Hindi in Latin letters needs more tokens than Hindi in Devanagari. A likely reason is that Hinglish has no fixed spelling ("nahi", "nahin", "nhi"), so no single form is frequent enough to earn its own token.</li>
+<li><b>"Four characters per token" is an English rule.</b> OpenAI's guide gives it as a rough guide "for English text" (<a href="https://developers.openai.com/api/docs/guides/advanced-usage">advanced usage</a>, checked December 2026). For Hindi on the older encoding it is wrong by a factor of four.</li>
+</ul>
+<p>One short sample proves nothing about your traffic. The method is what matters: take a few hundred real messages in each language, count them with the tokenizer of the model you plan to use, and put the ratio in your cost plan. Providers also return exact counts in a <code>usage</code> field on the response (for streamed answers you may have to ask for it), and some offer a count endpoint you can call before sending.</p>
+<p>Tokens explain some odd model behaviour too. On <code>o200k_base</code>, the date <code>2026-12-26</code> becomes six tokens (<code>202</code>, <code>6</code>, <code>-</code>, <code>12</code>, <code>-</code>, <code>26</code>). The model does not see a date or a number. It sees fragments. This is one reason models slip on exact arithmetic and on counting letters. Do calculations in code and give the model the result.</p>
+
+<h2>One job: predict the next token</h2>
+<p>A language model does one thing: given a list of tokens, it produces a score for every token in its vocabulary, saying how likely each one is to come next. The scores are turned into chances, and a small piece of code called the <b>sampler</b> picks one token. It does not look things up. It has no draft of the answer to copy from. A long answer is the same small step, repeated. (Inside a step the network can prepare for words that come later: <a href="https://www.anthropic.com/research/tracing-thoughts-language-model">Anthropic's researchers</a> saw a model choose a rhyme before writing the line. But only one token comes out each time.)</p>
+<figure class="diagram"><svg viewBox="0 20 860 285" role="img" aria-label="The generation loop. Your text goes to a tokenizer, which produces token ids. The model reads all the ids and produces a probability for every token in the vocabulary. A sampler picks one token. That token is appended to the token ids and the model runs again. Picked tokens are also turned back into text for the user. The loop stops at an end token or at the max tokens limit.">
+<rect class="d-box" x="20" y="40" width="170" height="70"/><text class="d-title d-mid" x="105" y="70">Your text</text><text class="d-small d-mid" x="105" y="92">My train is late</text>
+<rect class="d-box" x="230" y="40" width="140" height="70"/><text class="d-title d-mid" x="300" y="70">Tokenizer</text><text class="d-small d-mid" x="300" y="92">text to numbers</text>
+<rect class="d-box d-msg" x="410" y="40" width="170" height="70"/><text class="d-title d-mid" x="495" y="70">Token ids</text><text class="d-small d-mid" x="495" y="92">5444, 8513, 382, ...</text>
+<rect class="d-box d-info" x="620" y="40" width="220" height="70"/><text class="d-title d-mid" x="730" y="70">Model</text><text class="d-small d-mid" x="730" y="92">reads every token so far</text>
+<rect class="d-box" x="620" y="190" width="220" height="70"/><text class="d-title d-mid" x="730" y="220">A chance for every token</text><text class="d-small d-mid" x="730" y="242">so 41%, and 12%, but 9%, ...</text>
+<rect class="d-box d-ok" x="410" y="190" width="170" height="70"/><text class="d-title d-mid" x="495" y="220">Sampler</text><text class="d-small d-mid" x="495" y="242">picks one token</text>
+<rect class="d-box" x="20" y="190" width="170" height="70"/><text class="d-title d-mid" x="105" y="220">Text for the user</text><text class="d-small d-mid" x="105" y="242">numbers back to text</text>
+<path class="d-line" marker-end="url(#arrow)" d="M190 75H228"/><path class="d-line" marker-end="url(#arrow)" d="M370 75H408"/><path class="d-line" marker-end="url(#arrow)" d="M580 75H618"/>
+<path class="d-line" marker-end="url(#arrow)" d="M730 110V188"/><path class="d-line" marker-end="url(#arrow)" d="M620 225H582"/>
+<path class="d-line msg" marker-end="url(#arrow)" d="M495 190V112"/><path class="d-line" marker-end="url(#arrow)" d="M410 225H192"/>
+<text class="d-small" x="505" y="155">add it to the list,</text><text class="d-small" x="505" y="172">then run again</text>
+<text class="d-small" x="20" y="290">The loop stops when the model picks a special "end" token, or when it reaches the max_tokens limit you set.</text>
+</svg><figcaption>Follow the yellow arrow. Every new token goes back into the input, and the whole model runs again. A 300-token answer is 300 runs. The percentages are invented to show the idea.</figcaption></figure>
+<p>This loop has a name: the model is <b>autoregressive</b>, which means it feeds on its own output. Two practical facts follow. Output is slower than input and usually costs more, because each output token needs its own run while input tokens are processed together. And the model cannot go back: once a token is picked, every later token is built on top of it, right or wrong.</p>
+<p>You can build a working next-token predictor in fifteen lines. This one only looks at the last word and counts what followed it in an invented training text.</p>
+<pre><code class="lang-python">import random
+from collections import Counter, defaultdict
+
+corpus = (                                   # invented training text
+    "the clinic opens at nine . "
+    "the lab opens at eight . "
+    "the clinic closes at six . "
+    "the lab is in the basement ."
+).split()
+
+counts = defaultdict(Counter)                # "training": count what follows each word
+for prev, nxt in zip(corpus, corpus[1:]):
+    counts[prev][nxt] += 1
+
+def generate(start, seed):
+    rng, out = random.Random(seed), start.split()
+    while out[-1] != "." and len(out) &lt; 12:
+        options = counts[out[-1]]            # the model's whole view: the last word only
+        out.append(rng.choices(list(options), weights=list(options.values()))[0])
+    return " ".join(out)
+
+print("after 'at':", dict(counts["at"]))
+for seed in range(5):
+    print(seed, generate("the lab", seed))</code></pre>
+<pre><code class="lang-text">after 'at': {'nine': 1, 'eight': 1, 'six': 1}
+0 the lab is in the clinic closes at six .
+1 the lab opens at six .
+2 the lab is in the clinic closes at six .
+3 the lab opens at eight .
+4 the lab opens at eight .</code></pre>
+<p>Look at line 1: "the lab opens at six". It is good English, it sounds sure, and it is false. Nothing in the training text says so. After "at" it had three equally likely words, and it picked one. Hallucination in a large model is closely related, with better grammar.</p>
+
+<h2>Attention lets every token look at the others</h2>
+<p>The toy model fails because it sees one word. To continue "The board lists train 12 and marks it LATE. So train 12 is", a model must use words that are far back in the text. The design that made this practical is the <b>transformer</b>, from the 2017 paper <a href="https://arxiv.org/abs/1706.03762">Attention Is All You Need</a>. Almost every large language model you will call is a transformer, or a mix of transformer layers with another design (<a href="https://arxiv.org/abs/2403.19887">Jamba</a> is one such mix).</p>
+<p>Its key part is <b>attention</b>. For each position, the model asks: which earlier tokens matter for what I am doing here? It gives every earlier token a weight, and the weights add up to 1. Then it takes a weighted mix of what those tokens carry. Here it is with invented vectors (lists of numbers) of length three. Real ones have hundreds or thousands:</p>
+<pre><code class="lang-python">import numpy as np
+
+words = ["board", "says", "train", "12", "is"]
+keys = np.array([[0.2, 0.1, 0.0],    # board       (invented vectors)
+                 [0.0, 0.3, 0.1],    # says
+                 [1.0, 0.2, 0.9],    # train
+                 [0.9, 0.1, 1.0],    # 12
+                 [0.1, 0.9, 0.2]])   # is
+query = np.array([1.5, 0.2, 1.5])    # what the position after "is" is looking for
+
+scores = keys @ query    # how well each earlier word matches
+# softmax: turn the scores into shares that add up to 1
+weights = np.exp(scores) / np.exp(scores).sum()
+for w, a in zip(words, weights):
+    print(f"{w:8} attention={a:.2f}")</code></pre>
+<pre><code class="lang-text">board    attention=0.03
+says     attention=0.03
+train    attention=0.45
+12       attention=0.44
+is       attention=0.05</code></pre>
+<figure class="diagram"><svg viewBox="0 0 820 300" role="img" aria-label="Attention from the next position back to five earlier tokens: board, says, train, 12, is. Curved lines connect the next position to each earlier token. The lines to train and 12 are thick, with weights 45 and 44 percent. The lines to board, says and is are thin, with weights 3, 3 and 5 percent.">
+<text class="d-title" x="30" y="26">The next position asks: which earlier tokens matter here?</text>
+<path class="d-line d-dash" style="stroke-width:1.5px" d="M735 200Q410 -73 85 200"/>
+<path class="d-line d-dash" style="stroke-width:1.5px" d="M735 200Q475 -18 215 200"/>
+<path class="d-line ok" style="stroke-width:7px" d="M735 200Q540 36 345 200"/>
+<path class="d-line ok" style="stroke-width:7px" d="M735 200Q605 91 475 200"/>
+<path class="d-line d-dash" style="stroke-width:2px" d="M735 200Q670 145 605 200"/>
+<rect class="d-box" x="30" y="200" width="110" height="44"/><text class="d-mid" x="85" y="227">board</text>
+<rect class="d-box" x="160" y="200" width="110" height="44"/><text class="d-mid" x="215" y="227">says</text>
+<rect class="d-box d-ok" x="290" y="200" width="110" height="44"/><text class="d-mid" x="345" y="227">train</text>
+<rect class="d-box d-ok" x="420" y="200" width="110" height="44"/><text class="d-mid" x="475" y="227">12</text>
+<rect class="d-box" x="550" y="200" width="110" height="44"/><text class="d-mid" x="605" y="227">is</text>
+<rect class="d-box d-msg" x="680" y="200" width="110" height="44"/><text class="d-mid" x="735" y="227">next?</text>
+<text class="d-mid" x="85" y="270">3%</text><text class="d-mid" x="215" y="270">3%</text><text class="d-title d-mid" x="345" y="270">45%</text><text class="d-title d-mid" x="475" y="270">44%</text><text class="d-mid" x="605" y="270">5%</text>
+<text class="d-small" x="30" y="293">Thick solid line = high attention weight. Thin dashed line = low. Weights are from the code above.</text>
+</svg><figcaption>Attention is a weighted average. The position that must produce the next token pulls most of its information from "train" and "12". Simplified: in a real model the last token itself ("is") asks the question. It happens in many layers, with many attention "heads" (separate copies of this calculation) side by side in each. Training sets the numbers that produce these weights, and the weights are worked out fresh for every input.</figcaption></figure>
+<p>In the code, each earlier word has a <b>key</b>, a vector that says what it offers. The next position has a <b>query</b>, a vector that says what it is looking for. <code>keys @ query</code> multiplies them to give one match score for each word, and softmax turns the scores into weights.</p>
+<p>What you need to carry away as an engineer:</p>
+<ul>
+<li><b>Any token can draw on any earlier token.</b> So you can paste in a contract and ask about it.</li>
+<li><b>Attention is shared out.</b> The weights add up to 1, so every extra token competes for a share. A trained model can still focus sharply, but long, noisy prompts make that harder.</li>
+<li><b>Work grows with length.</b> Each new token attends to all earlier ones, so long inputs are slower and cost more.</li>
+</ul>
+<p>The loop looks wasteful: 300 output tokens means 300 runs over the whole input. Servers avoid most of that work with a <b>KV cache</b> (key-value cache). The internal results for tokens already processed are stored, so each new run only computes the newest token. For a 2,000-token prompt and a 300-token answer, that is about 2,300 token computations in place of about 645,000. With a hosted model you never switch this on yourself. The same trick, kept alive between requests, is sold as <b>prompt caching</b>, explained in the context window section below.</p>
+
+<h2>Four training stages turn a predictor into an assistant</h2>
+<p>If a model only predicts the next token, why does it answer questions politely? Because it was trained in stages.</p>
+<ol class="flow">
+<li><b>Pretraining</b><span>Predict the next token over a huge amount of text. Knowledge and language come from here.</span></li>
+<li><b>Instruction tuning</b><span>More training on examples of requests and good answers. The chat format comes from here.</span></li>
+<li><b>Feedback tuning</b><span>People or other models rank answers, and the model is pushed toward the preferred ones.</span></li>
+<li><b>Reasoning training</b><span>The model learns to write private working notes before the final answer.</span></li>
+</ol>
+<p><b>Pretraining</b> produces a "base model" that continues text. Ask it a question and it may reply with another question, because that is a likely continuation. Most of what a model "knows" was absorbed here as statistical patterns, not stored as records. The training data stops at a date, the <b>knowledge cutoff</b>. The model knows nothing after it, and does not know today's date unless you put it in the prompt. Providers publish the cutoff. Anthropic lists two dates for each model, a "training data cutoff" and a "reliable knowledge cutoff", which can be the same. Plan around the reliable one (<a href="https://platform.claude.com/docs/en/models/overview">Claude models overview</a>, checked December 2026).</p>
+<p><b>Instruction tuning</b> and <b>RLHF</b> (reinforcement learning from human feedback) turn the base model into an assistant. The <a href="https://arxiv.org/abs/2203.02155">InstructGPT paper</a> showed how much this matters: people preferred answers from a tuned model with 1.3 billion parameters (the learned numbers inside a model) over the original GPT-3 with 175 billion. Tuning also teaches the roles you will use in <a href="#model-apis">Calling models from code</a> (system, user, assistant). It has a side effect: a model tuned to give answers that people rate well leans toward confident, agreeable ones, even when "I don't know" would be honest.</p>
+<p><b>Reasoning models</b> generate hidden "thinking" tokens before the visible answer. Since each token is built on the ones before it, writing out intermediate steps gives the model something to build on, which helps with multi-step problems. Those tokens are billed as output, take time, and count against the context window. OpenAI's guide warns that a low output limit can be used up by reasoning before any visible text appears, so you pay and get nothing (<a href="https://developers.openai.com/api/docs/guides/reasoning">reasoning guide</a>, checked December 2026). Use reasoning for hard planning and analysis. For rewording a ready answer or sorting a message into one of five classes, it adds cost and delay for little gain.</p>
+<div class="note"><p><b>The model is frozen.</b> Calling a model does not change its <b>weights</b> (the learned numbers inside it), so it does not learn from your traffic and does not remember yesterday. A provider may use data to train a later model, depending on its terms.</p></div>
+
+<h2>The context window is the only memory</h2>
+<p>A user talks to a chatbot for an hour. Early on they said they are allergic to peanuts. Near the end the bot suggests peanut butter. The model did not forget, because it never remembered. Code trimmed the old turns to save space, and the allergy went with them.</p>
+<p>The <b>context window</b> is everything the model can see in one call: your instructions, the earlier turns, any documents you add, the new message, and the answer it is writing. It is measured in tokens and has a hard limit per model. The API is stateless, which means each call starts from nothing, so your code sends the whole conversation again every time.</p>
+<figure class="diagram"><svg viewBox="0 0 840 250" role="img" aria-label="The context window drawn as one bar with five parts: rules or system prompt, earlier turns that are resent every time, facts you add such as a document or search hits, the new user message, and room kept for the answer including thinking. The first four parts are input, billed on every call. The last part is output, capped by max tokens. Two failure boxes: if the input is too big the call is rejected, and if the room is too small the answer is cut off midway.">
+<text class="d-title" x="20" y="34">Context window: everything the model can see in this one call</text>
+<rect class="d-box d-info" x="20" y="55" width="140" height="64"/><text class="d-title d-mid" x="90" y="83">Rules</text><text class="d-small d-mid" x="90" y="104">system prompt</text>
+<rect class="d-box" x="160" y="55" width="180" height="64"/><text class="d-title d-mid" x="250" y="83">Earlier turns</text><text class="d-small d-mid" x="250" y="104">resent every time</text>
+<rect class="d-box d-ok" x="340" y="55" width="170" height="64"/><text class="d-title d-mid" x="425" y="83">Facts you add</text><text class="d-small d-mid" x="425" y="104">documents, search hits</text>
+<rect class="d-box d-msg" x="510" y="55" width="130" height="64"/><text class="d-title d-mid" x="575" y="83">New message</text><text class="d-small d-mid" x="575" y="104">from the user</text>
+<rect class="d-box" x="640" y="55" width="180" height="64" stroke-dasharray="6 5"/><text class="d-title d-mid" x="730" y="83">Room for answer</text><text class="d-small d-mid" x="730" y="104">thinking + reply</text>
+<path class="d-line" d="M22 130V142H638V130"/><text class="d-mid" x="330" y="166">Input: billed on every call, including parts that did not change</text>
+<path class="d-line" d="M642 130V142H818V130"/><text class="d-mid" x="730" y="166">Output: max_tokens</text>
+<rect class="d-box d-bad" x="20" y="190" width="390" height="44"/><text class="d-mid" x="215" y="217">Input too big: the call is rejected</text>
+<rect class="d-box d-bad" x="430" y="190" width="390" height="44"/><text class="d-mid" x="625" y="217">Room too small: answer cut off midway</text>
+</svg><figcaption>Every token of history you keep is a token you cannot spend on facts or on the answer, and you pay for it again on each turn.</figcaption></figure>
+<p>Current windows are large. Anthropic lists 1 million tokens for each of its latest models (<a href="https://platform.claude.com/docs/en/models/overview">models overview</a>, checked December 2026). Three reasons not to fill them:</p>
+<ul>
+<li><b>Quality drops as the window fills.</b> Anthropic's documentation says plainly that "as token count grows, accuracy and recall degrade", and calls this context rot (<a href="https://platform.claude.com/docs/en/build-with-claude/context-windows">context windows</a>, checked December 2026). The paper <a href="https://arxiv.org/abs/2307.03172">Lost in the Middle</a> tested older models and often found that they used facts best at the start or end of a long input and worst in the middle.</li>
+<li><b>Cost and delay grow with input.</b> A chat that resends its history pays for turn 1 again on turn 2 and on turn 30.</li>
+<li><b>The output has its own, smaller limit.</b> When the answer hits <code>max_tokens</code>, it stops mid-sentence and the response carries a stop reason saying so. Code that ignores the stop reason treats half an answer as a whole one.</li>
+</ul>
+<h3>Why the order of your prompt changes your bill</h3>
+<p>Many providers can keep the KV cache for the start of your prompt (its <b>prefix</b>) alive for a while. If the next request begins with exactly the same tokens, that part is read from the cache: faster, and billed at a much lower rate. So put stable instructions first and changing content last. In OpenAI's words, "Cache reuse requires the entire rendered prefix to match". Check the details for your model: OpenAI's newer models need a prefix of at least 1,024 tokens and charge 1.25 times the input rate or more to write the cache, so caching a prompt you never repeat costs extra (<a href="https://developers.openai.com/api/docs/guides/prompt-caching">prompt caching</a>, checked December 2026).</p>
+<figure class="diagram"><svg viewBox="0 20 840 265" role="img" aria-label="Three calls. Call 1: rules and store facts, then user message A. Everything is computed. Call 2: the same rules and facts are reused from the cache, and only user message B is computed, so it is a cache hit. Call 3: a timestamp was placed at the very start, so the rules and facts no longer match and are computed again. It is a cache miss.">
+<text class="d-title" x="20" y="68">Call 1</text>
+<rect class="d-box" x="110" y="40" width="420" height="46"/><text class="d-mid" x="320" y="68">Rules and store facts (same every call)</text>
+<rect class="d-box d-msg" x="530" y="40" width="140" height="46"/><text class="d-mid" x="600" y="68">User A</text>
+<text x="690" y="68">all computed</text>
+<text class="d-title" x="20" y="143">Call 2</text>
+<rect class="d-box d-ok" x="110" y="115" width="420" height="46"/><text class="d-mid" x="320" y="143">Same start: reused from the cache</text>
+<rect class="d-box d-msg" x="530" y="115" width="140" height="46"/><text class="d-mid" x="600" y="143">User B</text>
+<text x="690" y="143">cache hit</text>
+<text class="d-title" x="20" y="218">Call 3</text>
+<rect class="d-box d-bad" x="110" y="190" width="110" height="46"/><text class="d-small d-mid" x="165" y="218">Time 10:42</text>
+<rect class="d-box d-bad" x="220" y="190" width="310" height="46"/><text class="d-mid" x="375" y="218">Same rules, computed again</text>
+<rect class="d-box d-msg" x="530" y="190" width="140" height="46"/><text class="d-mid" x="600" y="218">User C</text>
+<text x="690" y="218">cache miss</text>
+<text class="d-small" x="20" y="272">The cache matches from the first token onward. One changed token at the start spoils everything after it.</text>
+</svg><figcaption>Call 3 has the same rules as call 2, but a timestamp was put first, so nothing after it can be reused.</figcaption></figure>
+<p><a href="#context">Prompts and context</a> covers how to choose what goes into the window, and <a href="#scale">Speed, scale and cost</a> returns to caching with numbers.</p>
+
+<h2>Sampling: how one token gets picked</h2>
+<p>The model has produced a score for every token. These raw scores are called <b>logits</b>. A few lines of ordinary code, not the neural network, then pick one token. The knobs on it are the ones you see in many APIs.</p>
+<ul>
+<li><b>Softmax</b> turns scores into probabilities that add up to 1. Higher score, bigger share.</li>
+<li><b>Temperature</b> divides the scores before softmax. Below 1, the gaps between scores grow and the top token takes more of the share. Above 1, the gaps shrink and unlikely tokens get a real chance. At 0, the top token is always picked (called greedy decoding).</li>
+<li><b>Top-k</b> keeps only the k most likely tokens and removes the rest.</li>
+<li><b>Top-p</b> (also called nucleus sampling, from <a href="https://arxiv.org/abs/1904.09751">Holtzman and colleagues, 2019</a>) keeps the smallest group of top tokens whose chances add up to at least p. The group is small when the model is sure and wide when it is not.</li>
+</ul>
+<pre><code class="lang-python">import numpy as np
+
+tokens = [" late", " early", " 12", " fine", " ready", " banana"]
+logits = np.array([4.0, 3.2, 2.6, 2.2, 1.2, -1.5])   # invented scores for the next token
+
+def next_token_probs(logits, temperature=1.0, top_k=None, top_p=1.0):
+    if temperature == 0:                      # greedy: always the best token
+        p = np.zeros_like(logits); p[np.argmax(logits)] = 1.0
+        return p
+    z = logits / temperature                  # 1. temperature rescales the scores
+    p = np.exp(z - z.max()); p /= p.sum()     # 2. softmax
+    order = np.argsort(-p)                    # best first
+    keep = np.zeros(len(p), dtype=bool)
+    keep[order[: top_k or len(p)]] = True     # 3. top-k keeps the k best
+    cum = np.cumsum(p[order])
+    if top_p &lt; 1:                             # 4. top-p stops once the share reaches p
+        keep[order[1:][cum[:-1] &gt;= top_p]] = False
+    p = np.where(keep, p, 0.0)
+    return p / p.sum()                        # 5. rescale what is left to add up to 1
+
+np.set_printoptions(precision=3, suppress=True)
+settings = {"T=1.0": {}, "T=0.2": {"temperature": 0.2},
+            "T=2.0": {"temperature": 2.0},
+            "T=0": {"temperature": 0},
+            "top_k=2": {"top_k": 2}, "top_p=0.9": {"top_p": 0.9}}
+for name, kw in settings.items():
+    print(f"{name:10}", next_token_probs(logits, **kw))</code></pre>
+<pre><code class="lang-text">T=1.0      [0.519 0.233 0.128 0.086 0.032 0.002]
+T=0.2      [0.981 0.018 0.001 0.    0.    0.   ]
+T=2.0      [0.347 0.232 0.172 0.141 0.086 0.022]
+T=0        [1. 0. 0. 0. 0. 0.]
+top_k=2    [0.69 0.31 0.   0.   0.   0.  ]
+top_p=0.9  [0.537 0.241 0.132 0.089 0.    0.   ]</code></pre>
+<p>Read down the last column. " banana" has a 0.2% chance at temperature 1 and a 2.2% chance at temperature 2. Raising the temperature adds no new ideas. It moves probability from likely tokens to unlikely ones. Now try it yourself, and be sure to switch to the second situation.</p>
+
+<div class="lab" data-lab="llms-sampling" data-title="Turn the sampling knobs" data-goal="First find settings that remove wrong labels but keep some variety. Then switch to 'The model has to guess' and set temperature to 0. Read the verdict."></div>
+
+<h3>Three myths about temperature 0</h3>
+<p><b>Myth 1: temperature 0 means the same output every time.</b> It makes the sampler deterministic. But the scores are computed in batches with other people's requests, and the batch size changes the rounding (<a href="https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/">a clear explanation with experiments</a>). When two tokens are almost tied, a tiny difference flips the pick, and everything after it can change. Anthropic's <a href="https://platform.claude.com/docs/en/about-claude/glossary">glossary</a> states that even at temperature 0 "the results will not be fully deterministic". OpenAI's <a href="https://developers.openai.com/api/docs/guides/advanced-usage">guide</a> says Chat Completions are "non-deterministic by default". It offers a <code>seed</code> to reduce the variation, and a <code>system_fingerprint</code> that changes when its setup does. Both checked December 2026.</p>
+<p><b>Myth 2: temperature 0 means correct.</b> As the lab shows, when the facts are missing, the top token can be an invented number, and temperature 0 picks it every single time.</p>
+<p><b>Myth 3: you can always set it.</b> Some newer models refuse these knobs. OpenAI's <a href="https://developers.openai.com/api/docs/guides/reasoning">reasoning guide</a> describes requests that fail with HTTP 400 until <code>temperature</code> and <code>top_p</code> are removed. Anthropic's API version <code>2026-10-21</code> returns a 400 for any request that sends <code>temperature</code>, <code>top_p</code> or <code>top_k</code> (<a href="https://platform.claude.com/docs/en/api/migration-2026-10-21">migration guide</a>, checked December 2026). Code that hard-codes <code>temperature=0.2</code> for every provider can break on an upgrade. Make sampling settings part of per-model configuration.</p>
+<p>So do not write a test that compares free-text answers to an exact string, and do not rely on "it gave the right answer when I tried". Check properties of the answer in code (the numbers match, the language is right, the required link is present), and measure over many runs. <a href="#evals">Evals: proving it works</a> is built on this.</p>
+<div class="tablewrap"><table>
+<thead><tr><th>Job</th><th>Sensible start</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>Classify, extract, route, output JSON</td><td>Temperature 0 or near it, short max_tokens</td><td>You want the most likely answer, and as little variation as possible.</td></tr>
+<tr><td>Reword an answer that code already wrote</td><td>Low, about 0.2 to 0.4</td><td>Natural wording, little room to drift from the facts.</td></tr>
+<tr><td>Open conversation, ideas, drafts</td><td>The provider default, often 1</td><td>Variety is the point. Add output checks.</td></tr>
+<tr><td>Anything on a model that rejects these knobs</td><td>Leave them out</td><td>Shape the output with the prompt and with checks in code.</td></tr>
+</tbody></table></div>
+<p>Change temperature or top-p, not both at once, or you will not know which one caused the change.</p>
+
+<div class="repo"><h3>In the companion app: a low temperature, and the stop reason is read</h3>
+<p>Open <code>OpenAICompatible.stream()</code> in <code>project/app/providers.py</code>. The request sets <code>"temperature": 0.2</code>, because the model only turns one or two library notes into a short answer. Then look at the line that reads <code>finish_reason</code>. Anything other than <code>stop</code> raises a <code>ProviderError</code>, so an answer that was cut at the limit counts as a failure, not as a success.</p>
+<p>Two things to improve. The request sends no output limit, so the longest possible answer, and its cost, are whatever the provider allows. The 10 second budget in <code>pipeline.py</code> is the only brake. And the temperature is written in the code, so a model that rejects that field needs a code change. Both belong in settings, next to the model name.</p></div>
+
+<h2>Why models state false things with confidence</h2>
+<p>A user asks what their electricity bill was last March. No March bill was ever uploaded. The model answers "Your bill in March was 42 euros." This is called a <b>hallucination</b>: fluent, confident output that is not supported by any source.</p>
+<p>Four causes, all visible in the picture you now have:</p>
+<ol>
+<li><b>The loop must always produce a token.</b> "I don't know" is itself just a run of tokens, and it must score higher than a guess to be picked. After "Your bill in March was", a number is often the most likely kind of token, so a number comes out.</li>
+<li><b>Knowledge is patterns, not records.</b> Pretraining leaves the model with a strong sense of what an answer looks like, and a weaker hold on rare specifics. It has no list of facts to check against.</li>
+<li><b>Training rewards guessing.</b> A 2025 paper from OpenAI researchers, <a href="https://arxiv.org/abs/2509.04664">Why Language Models Hallucinate</a>, argues that models hallucinate "because the training and evaluation procedures reward guessing over acknowledging uncertainty". A test that gives zero for "I don't know" and sometimes a point for a guess teaches guessing.</li>
+<li><b>The model is a poor judge of its own gaps.</b> Training gives it some sense of what it does not know, but not a reliable one. It will not always notice that a document is missing from the context.</li>
+</ol>
+<p>A better model or prompt can lower the rate, but do not count on zero. Build the system so that a wrong token cannot reach the user unchecked:</p>
+<ul>
+<li><b>Put the facts in the context</b> and tell the model to use only those. See <a href="#rag">RAG and hybrid search</a>.</li>
+<li><b>Give it a way out.</b> Say exactly what to answer when the data is missing.</li>
+<li><b>Compute in code, let the model phrase.</b> Numbers, dates, prices and totals come from your program.</li>
+<li><b>Check the output in code</b> before the user sees it. See <a href="#safety">Guardrails and safety</a>.</li>
+<li><b>Measure it</b> over a fixed set of questions, as in <a href="#evals">Evals</a>.</li>
+</ul>
+<p>The companion app does both halves of this. The instruction is in <code>SYSTEM</code> in <code>project/app/pipeline.py</code>: "Use no numbers that are not in the notes." The code does not trust the model to obey. <code>sentence_problem()</code> in <code>project/app/safety.py</code> collects the numbers in each sentence and rejects the sentence if one of them is not in the notes. Its limit: a real number attached to the wrong thing still passes. Use both. An instruction lowers the chance of a bad token, and a check in code catches many that still get through.</p>
+
+<h2>Choosing a model, and reading benchmarks with doubt</h2>
+<p>A new model tops a leaderboard and a teammate wants to switch on Friday. Should you? The leaderboard cannot tell you, for five reasons.</p>
+<ul>
+<li><b>It is not your task.</b> A benchmark measures a chosen set of questions, often in English.</li>
+<li><b>The questions may have leaked.</b> Public test sets end up in training data.</li>
+<li><b>Rankings can be gamed.</b> <a href="https://arxiv.org/abs/2504.20879">The Leaderboard Illusion</a> (2025) documents providers testing many private variants on a popular arena (a website where people vote between two models' answers) and publishing only the best one.</li>
+<li><b>The setup is hidden.</b> Scores depend on the prompt, the reasoning effort, the tools allowed and the number of attempts. A vendor is free to publish the setup that flatters its model.</li>
+<li><b>Small gaps are noise.</b> A two-point lead on a few hundred questions is often inside the margin of error.</li>
+</ul>
+<p>Use benchmarks to make a shortlist. Use your own test set to decide. Anthropic's own guide says the same: "Having a good evaluation set is the most important step in the process" (<a href="https://platform.claude.com/docs/en/about-claude/models/choosing-a-model">choosing a model</a>, checked December 2026).</p>
+<div class="tablewrap"><table>
+<thead><tr><th>Question to ask</th><th>How to find out</th></tr></thead>
+<tbody>
+<tr><td>Is it good enough at my task, in my users' languages?</td><td>Run 50 to 200 real examples through it and score them. That shows big differences, not two-point ones.</td></tr>
+<tr><td>How fast is the first token, and the full answer?</td><td>Measure from your own region at a busy hour, not from a chart.</td></tr>
+<tr><td>What does one conversation cost?</td><td>Real token counts times the price list. Output tokens usually cost several times more than input.</td></tr>
+<tr><td>Does it fit? Context window, output limit, JSON, tools, images.</td><td>The provider's model page.</td></tr>
+<tr><td>Where does the data go, and is it kept?</td><td>The provider's data terms. See <a href="#privacy">Privacy and security</a>.</td></tr>
+<tr><td>How long will it exist?</td><td>The provider's deprecations page. Put the date in your calendar.</td></tr>
+</tbody></table></div>
+<p>Start with the smallest model that passes your tests, and move up only for the cases that fail. Treat the model name as configuration with a test set behind it, because you will change it.</p>
+
+<div class="repo"><h3>Example: the new model that wrote prices differently</h3>
+<p>Imagine a hotel chain with a booking assistant. The provider announces that its model will be retired in ninety days. The team changes the name on the last evening and goes home. The new model is better on every public chart. It also writes "EUR 1.250" where the old one wrote "1250 EUR", so the code that reads the price fails for one booking in five.</p>
+<p>Nothing was wrong with the new model. What was missing was a run of the team's own examples before the switch. Read the provider's retirement page (<a href="https://developers.openai.com/api/docs/deprecations">OpenAI's</a> is a good example), put the date in your calendar, and test the replacement weeks earlier. Keeping the name in configuration makes the switch itself easy: the companion app reads <code>LLM_MODEL</code> from the environment.</p></div>
+
+<h2>Common mistakes</h2>
+<ul>
+<li><b>Budgeting in characters or words.</b> Count tokens with the real tokenizer, per language. Recount when you change models.</li>
+<li><b>Treating the model as a database.</b> It predicts likely text.</li>
+<li><b>Believing temperature 0 gives identical or correct answers.</b></li>
+<li><b>Sending everything because the window is big.</b> You pay more and often get worse answers.</li>
+<li><b>Forgetting the output limit.</b> Set <code>max_tokens</code> on purpose, and read the stop reason on every response.</li>
+<li><b>Putting changing text first in the prompt.</b> It throws away the prompt cache.</li>
+<li><b>Picking a model from a leaderboard, and hard-coding its name.</b></li>
+</ul>
+<h3>When you would not use a language model</h3>
+<p>Do not use one where a wrong answer is costly and ordinary code can do the job. Sums, unit conversions, comparing a value to a range, looking up a record, and applying a fixed rule are all better in code: exact, fast, nearly free and testable. (Rules alone can miss messages worded in new ways, so spotting an emergency needs more care. See <a href="#safety">Guardrails and safety</a>.) Use the model for what it does best, understanding loose human language and writing natural text. Keep every fact and decision that must be right outside it.</p>
+
+<div class="try"><h3>Try it: measure the language bill</h3>
+<p>Write ten short messages your users might send, each in English, Hinglish and Hindi (30 lines in all). Count tokens for each line with <code>tiktoken</code> and the <code>o200k_base</code> encoding. Report the average per language, and how far <code>len(text) / 4</code> is from the truth. No API key is needed, but <code>tiktoken</code> downloads its vocabulary the first time.</p>
+<details><summary>Show one solution</summary>
+<pre><code class="lang-python">import tiktoken
+
+enc = tiktoken.get_encoding("o200k_base")
+messages = {                      # extend each list to ten lines of your own
+    "English":  ["My train is late. What should I do?"],
+    "Hinglish": ["Meri train late hai. Mujhe kya karna chahiye?"],
+    "Hindi":    ["मेरी ट्रेन लेट है। मुझे क्या करना चाहिए?"],
+}
+for lang, lines in messages.items():
+    real = sum(len(enc.encode(s)) for s in lines) / len(lines)
+    guess = sum(len(s) / 4 for s in lines) / len(lines)
+    off = 100 * (guess - real) / real
+    print(f"{lang:9} real={real:5.1f} guess={guess:5.1f} guess is off by {off:+.0f}%")</code></pre>
+<pre><code class="lang-text">English   real= 10.0 guess=  8.8 guess is off by -12%
+Hinglish  real= 15.0 guess= 11.2 guess is off by -25%
+Hindi     real= 12.0 guess= 10.0 guess is off by -17%</code></pre>
+<p>With one line per language the guess is already a quarter too low for Hinglish and a sixth too low for Hindi. If your budget alarm uses the guess, it will ring late for those users.</p>
+</details></div>
+
+<div class="try"><h3>Try it: predict the sampler before you run it</h3>
+<p>The next-token scores are <code>[3.0, 3.0, 1.0]</code> for the tokens "yes", "no" and "maybe". Before running anything, answer: (a) What does temperature 0 pick? (b) With temperature 1 and top-p 0.5, which tokens can still be picked? (c) Does lowering the temperature to 0.1 help the model decide between "yes" and "no"? Then check with <code>next_token_probs</code> from this chapter.</p>
+<details><summary>Show one solution</summary>
+<p>(a) "yes" and "no" are tied. The code picks the first one it finds, so "yes", every time. A real server could pick either, and tiny rounding differences can flip it between runs. (b) At temperature 1 the chances are about 0.47, 0.47 and 0.06. Top-p 0.5 keeps tokens until the kept share reaches 0.5: "yes" alone is 0.47, which is not enough, so "no" is kept too. "maybe" is removed. (c) No. Dividing two equal scores by the same number leaves them equal. At 0.1 the result is 0.5, 0.5 and almost 0. Temperature only sharpens a preference the model already has. If the model is torn, fix the prompt or supply the missing fact.</p>
+</details></div>

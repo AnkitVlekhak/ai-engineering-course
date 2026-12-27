@@ -1,0 +1,570 @@
+<p>An afternoon in the life of a train company's support chat, invented but ordinary. The first model provider stops answering. It does not return an error. It accepts each request and says nothing. A second provider is configured, paid for and healthy. Yet every user waits eight seconds, and not one of them reaches the second provider. The code has a timeout and a fallback, and both look right when you read them. By the end of this chapter you will be able to see this mistake, prove it and repair it.</p>
+
+<h2>A dependency can fail in four ways, and silence is the worst</h2>
+<p>A <b>dependency</b> is anything your code calls and does not control: a model provider, a database, a search index. Beginners plan for one failure, the error. Real systems meet four.</p>
+<table><thead><tr><th>Failure</th><th>What you see</th><th>Why it hurts</th><th>First defence</th></tr></thead><tbody>
+<tr><td><b>Down</b></td><td>Connection refused, or a 503 at once</td><td>Least harm: you learn quickly</td><td>Try a backup</td></tr>
+<tr><td><b>Slow</b></td><td>Nothing, for a long time</td><td>Users wait, connections pile up, healthy work gets stuck behind it</td><td>A time limit</td></tr>
+<tr><td><b>Wrong</b></td><td>Status 200 with an empty, false or unsafe answer</td><td>Every dashboard is green</td><td>Check the content</td></tr>
+<tr><td><b>Partial</b></td><td>Half an answer, or one key of three rejected</td><td>It looks like success, or like total failure, and is neither</td><td>Check for the end; judge each part alone</td></tr>
+</tbody></table>
+<p>Slow is worse than down because an error frees you and silence holds you. Suppose 10 requests arrive each second and a normal call takes 2 seconds. About 10 × 2 = 20 calls are in progress at any moment. Now calls hang for 60 seconds before you give up: 10 × 60 = 600 calls are in progress, each holding a connection and memory. Traffic did not change. One slow dependency filled the building.</p>
+<p>This chapter is about slow and down, and about failing in a way the user can live with. For wrong answers see <a href="#evals">Evals</a> and <a href="#safety">Guardrails and safety</a>. For cut streams see <a href="#streaming">Streaming answers</a>.</p>
+
+<h2>A timeout on each read is not a limit on the whole wait</h2>
+<p>You write <code>timeout=0.5</code> and believe the call ends within half a second. Test that belief against a fake provider that sends one byte every 0.2 seconds.</p>
+<pre><code class="lang-python">import asyncio, time
+import httpx
+
+
+async def drip(reader, writer):            # a fake provider: one byte every 0.2 s
+    await reader.readuntil(b"\r\n\r\n")
+    writer.write(b"HTTP/1.1 200 OK\r\n"
+                 b"content-length: 10\r\nconnection: close\r\n\r\n")
+    for _ in range(10):
+        writer.write(b".")
+        await writer.drain()
+        await asyncio.sleep(0.2)
+    writer.close()
+
+
+async def main():
+    server = await asyncio.start_server(drip, "127.0.0.1", 0)
+    url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/"
+    async with httpx.AsyncClient(timeout=0.5) as client:
+        t = time.perf_counter()
+        r = await client.get(url)
+        took = time.perf_counter() - t
+        print(f"httpx timeout 0.5 s: status {r.status_code} after {took:.1f} s")
+
+        t = time.perf_counter()
+        try:
+            async with asyncio.timeout(0.5):       # a limit on the whole call
+                await client.get(url)
+        except TimeoutError:
+            took = time.perf_counter() - t
+            print(f"asyncio.timeout 0.5 s: gave up after {took:.1f} s")
+
+
+asyncio.run(main())</code></pre>
+<pre><code class="lang-text">httpx timeout 0.5 s: status 200 after 1.8 s
+asyncio.timeout 0.5 s: gave up after 0.5 s</code></pre>
+<p>The first call took more than three times its "limit" and was a success. In httpx, one number sets four separate clocks: <b>connect</b> (opening the connection), <b>write</b> (sending a piece), <b>read</b> (waiting for the next piece to arrive) and <b>pool</b> (waiting for a free connection in your own client). The default is 5 seconds each, and none of the four is a total (<a href="https://www.python-httpx.org/advanced/timeouts/">httpx timeouts, checked December 2026</a>). The read clock restarts whenever a piece arrives.</p>
+<figure class="diagram"><svg viewBox="0 0 820 270" role="img" aria-label="One HTTP call as a timeline. Pool, connect and write each have their own clock. Then three waits for data follow, each with a read clock that starts again from zero. A long bar below shows that the total time has no httpx limit, so you must add one.">
+<text x="20" y="30" class="d-title">One call, and the clock that watches each part</text>
+<rect x="20" y="50" width="90" height="46" class="d-box"/><text x="65" y="78" class="d-mid">pool</text>
+<rect x="116" y="50" width="104" height="46" class="d-box"/><text x="168" y="78" class="d-mid">connect</text>
+<rect x="226" y="50" width="84" height="46" class="d-box"/><text x="268" y="78" class="d-mid">write</text>
+<rect x="316" y="50" width="156" height="46" class="d-box d-msg"/><text x="394" y="78" class="d-mid">read</text>
+<rect x="478" y="50" width="156" height="46" class="d-box d-msg"/><text x="556" y="78" class="d-mid">read</text>
+<rect x="640" y="50" width="160" height="46" class="d-box d-msg"/><text x="720" y="78" class="d-mid">read</text>
+<path class="d-line" marker-end="url(#arrow)" d="M475 136 V102"/><path class="d-line" marker-end="url(#arrow)" d="M637 136 V102"/>
+<text x="556" y="156" class="d-mid">a piece arrives: the read clock starts again from zero</text>
+<rect x="20" y="186" width="780" height="46" class="d-box d-bad"/><text x="410" y="214" class="d-mid">total time: no httpx setting limits this, so you must</text>
+<text x="20" y="256" class="d-small">start</text><text x="800" y="256" class="d-small" text-anchor="end">last piece</text>
+</svg><figcaption>Each short clock can be satisfied while the whole call runs on. A slow drip of bytes never trips a read timeout.</figcaption></figure>
+<p>So use both kinds. Keep <b>connect</b> short, because a healthy server accepts a connection quickly and a long wait there only tells you late what you could know early. Put a <b>total</b> around the whole call with <code>asyncio.timeout</code> (Python 3.11 or later). For a streamed answer you also want a limit on the first token and on the gap between tokens.</p>
+<p><b>How long should a timeout be?</b> Not a round number that feels right. Measure how long real calls take from your own server, so that network time is included. Decide how many healthy calls you accept to cut off, and read the limit from the data. Amazon describes picking a rate of false timeouts such as 0.1% and using the matching percentile of <b>latency</b> (the time a call takes), here p99.9: the time within which 99.9% of calls finish (<a href="https://builder.aws.com/content/3EumjoZascWd1oZiEgL8ORlv3qE/timeouts-retries-and-backoff-with-jitter">Amazon Builders' Library</a>). A model call varies with the length of its answer, so measure your own prompts with your own <code>max_tokens</code>. If p99.9 is longer than a user will wait, you have a product decision, not a tuning problem.</p>
+<div class="warn"><p><b>Check your SDK's defaults.</b> An SDK is the provider's own client library. By default the OpenAI Python SDK has a 10 minute timeout for each try, and it retries timeouts, connection errors, 408, 409, 429 and 5xx up to twice. An <code>asyncio.timeout</code> around the call still ends it on time, but the SDK cannot see that limit. So it may spend your last seconds waiting for a retry that can never happen (<a href="https://github.com/openai/openai-python#retries">OpenAI Python README, checked December 2026</a>). Set <code>timeout</code> and <code>max_retries</code> yourself, always.</p></div>
+
+<h2>Give the request one deadline and pass it down</h2>
+<p>Your endpoint allows 8 seconds. It calls a chain, which calls provider A, then provider B. If each layer invents its own 8 seconds, the numbers fight each other. The cure is to change the question. A <b>timeout</b> is a duration: "wait 8 seconds". A <b>deadline</b> is a moment: "be done by 14:00:08". A duration starts again in every layer. A moment does not. Google's SRE book calls passing it along <b>deadline propagation</b>: the top layer picks the deadline, and every call below works with what is left of it (<a href="https://sre.google/sre-book/addressing-cascading-failures/">SRE book, chapter 22</a>). The time you allow in total is the <b>budget</b>.</p>
+<pre><code class="lang-python"># reliable.py, part 1
+import asyncio
+import random
+import time
+from dataclasses import dataclass
+from typing import Awaitable, Callable
+
+MIN_USEFUL_S = 0.05      # in production: the fastest answer you ever see, perhaps 1 s
+
+
+class Deadline:
+    """One fixed moment. Every layer asks how much is left."""
+    def __init__(self, seconds: float, clock=time.monotonic):
+        self._clock = clock
+        self._end = clock() + seconds
+
+    def remaining(self) -&gt; float:
+        return max(0.0, self._end - self._clock())</code></pre>
+<p>It uses <code>time.monotonic</code>, a clock that never jumps when the system time is corrected. The <code>clock</code> parameter lets a test move time without sleeping. The code in this chapter comes in four numbered parts. Save them in order in one file, <code>reliable.py</code>, so that the later examples can import from it.</p>
+<figure class="diagram"><svg viewBox="0 0 820 330" role="img" aria-label="Timeline from 0 to 10 seconds. The browser waits 10 seconds. The server has an 8 second budget that ends at a fixed vertical deadline line. Inside it, checks and a plain draft take 1 second, provider A gets half of the remaining 7 seconds and times out at 4.5 seconds, and provider B starts at 4.5 seconds and answers at 6 seconds, before the deadline.">
+<text x="20" y="62">Browser waits</text><rect x="210" y="40" width="580" height="34" class="d-box"/><text x="500" y="62" class="d-mid">10 s</text>
+<text x="20" y="112">Server budget</text><rect x="210" y="90" width="464" height="34" class="d-box d-info"/><text x="442" y="112" class="d-mid">8 s</text>
+<text x="20" y="162">Checks, plain draft</text><rect x="210" y="140" width="58" height="34" class="d-box d-ok"/><text x="239" y="162" class="d-mid">1 s</text>
+<text x="20" y="212">Provider A</text><rect x="268" y="190" width="203" height="34" class="d-box d-bad"/><text x="369" y="212" class="d-mid">timed out</text>
+<text x="20" y="262">Provider B</text><rect x="471" y="240" width="87" height="34" class="d-box d-ok"/><text x="514" y="262" class="d-mid">answers</text>
+<path class="d-line msg d-dash" d="M674 30 V292"/><text x="674" y="20" class="d-mid">the one deadline</text>
+<text x="482" y="212" class="d-small">7 s left: A may use half</text><text x="461" y="262" class="d-small" text-anchor="end">3.5 s left: B may use all of it</text>
+<text x="210" y="314" class="d-small d-mid">0 s</text><text x="471" y="314" class="d-small d-mid">4.5 s</text><text x="674" y="314" class="d-small d-mid">8 s</text><text x="790" y="314" class="d-small d-mid">10 s</text>
+</svg><figcaption>The deadline line never moves. Each layer looks at the distance to it. The outer wait must be longer than the inner one, or the browser gives up while the server is still working.</figcaption></figure>
+<p>A rule for sharing the time: <b>while a backup is waiting, a provider may use at most half of what is left. The last one may use everything.</b> With 8 seconds and three hanging providers, the limits are 4, 2 and 2 seconds. Everyone gets a turn. Now find out what happens without that rule.</p>
+<div class="lab" data-lab="reliability-budget" data-title="Give the backup time to run" data-goal="It starts with a common mistake: each call may take 10 s, but the whole reply only 8 s. A hangs, B is healthy. Change only the timeout for each provider until B answers. Then find where that stops working."></div>
+<p>There is a window. Too long, and the backup never runs. Too short, and you cut off healthy answers. The window exists only when the budget is longer than both waits together. If a hung A must be given up at 4 seconds and B needs 5, an 8 second budget has no correct setting, and no code will create one.</p>
+<div class="repo"><h3>Example: a backup that never runs</h3>
+<p>Imagine the train company's chat. One developer gave each provider call 10 seconds. Another gave the whole reply 8 seconds. Both numbers look sensible alone. This script runs the pair at one tenth of the time, and then a repaired version with 4 seconds per call:</p>
+<pre><code class="lang-python">import asyncio, time
+
+called = {"A": 0, "B": 0}
+
+
+async def provider(name):
+    called[name] += 1
+    await asyncio.sleep(3600 if name == "A" else 0.15)  # A hangs, B is healthy
+    return f"answer from {name}"
+
+
+async def chain(per_call_s):
+    recorded = 0
+    for name in ("A", "B"):
+        try:
+            async with asyncio.timeout(per_call_s):
+                return await provider(name), recorded
+        except Exception:                 # where a breaker would count a failure
+            recorded += 1
+    return "no answer", recorded
+
+
+async def main():
+    for per_call_s in (1.0, 0.4):         # one tenth of 10 s and 4 s
+        called.update(A=0, B=0)
+        t = time.perf_counter()
+        try:
+            async with asyncio.timeout(0.8):                # one tenth of 8 s
+                text, recorded = await chain(per_call_s)
+        except TimeoutError:
+            text, recorded = "fixed text", 0
+        print(f"{per_call_s} s per call: {text:13} {time.perf_counter() - t:.2f} s"
+              f"  failures recorded: {recorded}  calls {called}")
+
+
+asyncio.run(main())</code></pre>
+<pre><code class="lang-text">1.0 s per call: fixed text    0.80 s  failures recorded: 0  calls {'A': 1, 'B': 0}
+0.4 s per call: answer from B 0.55 s  failures recorded: 1  calls {'A': 1, 'B': 1}</code></pre>
+<p>Look at the zero in the first line. When the outer limit ends first, asyncio raises <code>CancelledError</code> inside the call. That is not an <code>Exception</code> in Python, so <code>except Exception</code> does not catch it and nothing is counted. One wrong number switches off two protections: the backup, and any circuit breaker (explained below) that waits for failures.</p></div>
+<div class="try"><h3>Try it: is one fixed limit enough?</h3>
+<p>You now have three providers, a budget of 9 seconds, and a fixed limit of 4 seconds for each call. All three hang. Which ones are asked, for how long, and which failures are recorded? What changes with a limit of 3 seconds?</p>
+<details><summary>Show one solution</summary>
+<p>A uses seconds 0 to 4 and B uses 4 to 8. Both run into their own limit, so both failures are recorded. C starts at 8 and has 1 second, which is too little for a real answer. The budget ends C's call, so C's failure is not recorded.</p>
+<p>With 3 seconds each, all three get a fair turn. But every healthy answer that needs more than 3 seconds is now cut off, even when nobody else needs the time. A fixed number is always wrong for somebody. The better repair is to give the chain a deadline and let it divide what is left, as the code below does.</p>
+<p>One more gap: if your limit is an httpx read timeout, the clock restarts on every piece, so a slow drip can run past it. Use <code>asyncio.timeout</code> for the limit of a call.</p></details></div>
+
+<h2>Retry only when it can help, and never all at once</h2>
+<p>A provider has a two second hiccup. A thousand clients fail at the same moment. All of them wait one second and try again, at the same moment. The provider was recovering, and your retries knock it down again. This is a <b>retry storm</b>. Before you write a retry, ask three questions.</p>
+<p><b>Can a second try end differently?</b> A lost connection, 408, 429, and 500 to 504 often can. A 400, a 401 or an answer cut at the token limit cannot. The full sorting is in <a href="#model-apis">Calling models from code</a>. One trap: a 429 can mean "too fast" or "no money left", and only the first clears by waiting.</p>
+<p><b>Is it safe to do twice?</b> An operation is <b>idempotent</b> when doing it twice leaves the same result as doing it once. After a timeout you do not know whether the work was done, only that you did not hear back. HTTP says a client should not automatically repeat a request that is not idempotent, unless it has some way to know that it is safe (<a href="https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2">RFC 9110, section 9.2.2</a>). Asking a model to rephrase text is safe to repeat, though you may pay twice. Booking a hotel room is not. For those, send an <b>idempotency key</b>: a unique id made once per user action and reused for every retry, so the server can recognise the repeat (<a href="https://docs.stripe.com/api/idempotent_requests">how Stripe does it</a>).</p>
+<p><b>Who else is retrying?</b> Retries multiply. With 3 retries, so 4 attempts, in each of three layers, one click can become 4 × 4 × 4 = 64 attempts at the bottom (<a href="https://sre.google/sre-book/addressing-cascading-failures/">SRE book, chapter 22</a>). Choose one layer to retry and set the others to zero, including the SDK.</p>
+<h3>Backoff spreads tries over time, jitter spreads clients</h3>
+<p><b>Exponential backoff</b> doubles the wait after each failure: 0.5 s, 1 s, 2 s, up to a cap. That slows each client but keeps them all in step. <b>Jitter</b> is randomness added to break the step. With <b>full jitter</b> you wait a random time between zero and the backoff value. Here are 1,000 clients that all fail at the same instant. Each list shows the busiest tenth of a second in retry rounds 1 to 4.</p>
+<pre><code class="lang-python">import random
+from collections import Counter
+
+random.seed(7)
+CLIENTS, BASE, CAP, TRIES = 1000, 0.5, 8.0, 4
+
+
+def busiest(wait) -&gt; list[int]:
+    """1,000 clients fail at t=0. Most requests in any 0.1 s, for each retry round."""
+    clock = [0.0] * CLIENTS
+    peaks = []
+    for n in range(TRIES):
+        ceiling = min(CAP, BASE * 2 ** n)
+        clock = [t + wait(ceiling) for t in clock]
+        peaks.append(max(Counter(int(t * 10) for t in clock).values()))
+    return peaks
+
+
+print("no jitter   ", busiest(lambda c: c))
+print("full jitter ", busiest(lambda c: random.uniform(0, c)))</code></pre>
+<pre><code class="lang-text">no jitter    [1000, 1000, 1000, 1000]
+full jitter  [224, 104, 68, 41]</code></pre>
+<p>Without jitter, backoff only moved the crowd. With it, the peak was 224 in the first round and only 41 by the fourth. In Amazon's comparison, full jitter also needed the least client work of the methods tested (<a href="https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/">AWS Architecture Blog</a>).</p>
+<p>Sometimes the server tells you when to come back. The <code>Retry-After</code> header holds a number of seconds or a date (<a href="https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3">RFC 9110, section 10.2.3</a>). Never come back earlier. Add a little jitter on top, because every other client received the same number. And if the wait is longer than the time left, do not sleep at all: give up now and use the backup.</p>
+<pre><code class="lang-python"># reliable.py, part 2
+class ProviderError(Exception):
+    def __init__(self, reason: str, *, retryable=True, retry_after: float | None = None):
+        super().__init__(reason)
+        self.retryable, self.retry_after = retryable, retry_after
+
+
+async def with_retry(call, deadline: Deadline, *, attempts=3, base_s=0.5, cap_s=8.0,
+                     rng=random.uniform, sleep=asyncio.sleep):
+    for attempt in range(attempts):
+        try:
+            async with asyncio.timeout(deadline.remaining()):
+                return await call()
+        except ProviderError as e:
+            if not e.retryable or attempt == attempts - 1:
+                raise
+            wait = rng(0, min(cap_s, base_s * 2 ** attempt))   # full jitter
+            if e.retry_after is not None:
+                wait += e.retry_after        # never earlier than asked
+            if wait + MIN_USEFUL_S &gt; deadline.remaining():
+                raise                        # no time left to use the answer
+            await sleep(wait)</code></pre>
+<p>Your provider adapter turns HTTP errors into <code>ProviderError</code>, reads <code>Retry-After</code> into <code>retry_after</code>, and marks 400 and 401 as not retryable. The <code>asyncio.timeout</code> keeps a hanging try inside the deadline. If it fires, no time is left, so the <code>TimeoutError</code> goes straight to the caller. The <code>rng</code> and <code>sleep</code> parameters exist so a test can control them.</p>
+<div class="note"><p><b>In a chat, prefer the backup to a second try.</b> A person is waiting, and another provider is a better bet than the one that just failed. One quick retry after a dropped connection is fine. Save long backoff for background jobs. For busy services add a <b>retry budget</b>: a client at Google retries only while retries stay below 10% of its requests (<a href="https://sre.google/sre-book/handling-overload/">SRE book, chapter 21</a>). In a full outage, that adds a tenth to the traffic instead of tripling it.</p></div>
+
+<h2>Stop calling what is already broken</h2>
+<p>The backup now works, but while A hangs every user still waits 4 seconds before B is asked. User 500 should not have to discover what 499 users already know. A <b>circuit breaker</b> is a small memory in front of a dependency. After several failures in a row it refuses calls at once, without touching the network. The name comes from the switch in a fuse box.</p>
+<figure class="diagram"><svg viewBox="0 40 820 300" role="img" aria-label="Three breaker states. Closed goes to open after four failures in a row. Open goes to half-open when the cooldown ends. Half-open goes back to closed if the trial call works, or back to open if the trial fails.">
+<rect x="40" y="60" width="210" height="90" class="d-box d-ok"/><text x="145" y="92" class="d-title d-mid">Closed</text><text x="145" y="116" class="d-mid">calls go through</text><text x="145" y="137" class="d-mid d-small">failures are counted</text>
+<rect x="570" y="60" width="210" height="90" class="d-box d-bad"/><text x="675" y="92" class="d-title d-mid">Open</text><text x="675" y="116" class="d-mid">calls refused at once</text><text x="675" y="137" class="d-mid d-small">use the backup</text>
+<rect x="305" y="235" width="210" height="90" class="d-box d-msg"/><text x="410" y="267" class="d-title d-mid">Half-open</text><text x="410" y="291" class="d-mid">one trial call allowed</text><text x="410" y="312" class="d-mid d-small">everyone else still refused</text>
+<path class="d-line bad" marker-end="url(#arrow)" d="M250 105 H562"/><text x="406" y="92" class="d-mid">4 failures in a row</text>
+<path class="d-line" marker-end="url(#arrow)" d="M720 150 V295 H523"/><text x="620" y="318" class="d-mid">cooldown ends</text>
+<path class="d-line bad" marker-end="url(#arrow)" d="M515 255 H620 V158"/><text x="524" y="243">trial fails</text>
+<path class="d-line ok" marker-end="url(#arrow)" d="M305 280 H145 V158"/><text x="222" y="268" class="d-mid">trial works</text>
+</svg><figcaption>Closed means electricity flows, so closed is the healthy state. Half-open protects a provider that is just recovering from receiving all your traffic at once.</figcaption></figure>
+<pre><code class="lang-python"># reliable.py, part 3
+class Breaker:
+    def __init__(self, threshold=4, cooldown_s=20.0, clock=time.monotonic):
+        self.threshold, self.cooldown_s, self._clock = threshold, cooldown_s, clock
+        self._failures, self._opened_at, self._trial = 0, None, False
+
+    @property
+    def state(self) -&gt; str:
+        if self._opened_at is None:
+            return "closed"
+        waited = self._clock() - self._opened_at
+        return "open" if waited &lt; self.cooldown_s else "half_open"
+
+    def allow(self) -&gt; bool:
+        if self.state == "closed":
+            return True
+        if self.state == "open" or self._trial:
+            return False
+        self._trial = True                 # half-open: this caller is the one trial
+        return True
+
+    def success(self) -&gt; None:
+        self._failures, self._opened_at, self._trial = 0, None, False
+
+    def failure(self) -&gt; None:
+        self._failures += 1
+        if self._trial or (self._opened_at is None and self._failures &gt;= self.threshold):
+            self._opened_at, self._trial = self._clock(), False
+
+    def release(self) -&gt; None:             # the call ended without telling us anything
+        self._trial = False</code></pre>
+<p>The method people forget is <code>release()</code>. In the half-open state one caller holds the only trial. If that user closes the page, the call ends with no result. Without <code>release()</code> the trial slot stays taken and the provider is locked out forever. Another safe design is a time limit on the trial itself: if no result arrives, the slot is free again.</p>
+<h3>What should one breaker cover?</h3>
+<p>This question matters more than the threshold. Your app has three API keys for one provider. Give them one breaker, or one each? The next lab sends the same traffic through both designs, and a third.</p>
+<div class="lab" data-lab="reliability-breaker" data-title="Choose what a breaker protects" data-goal="First see what one revoked key does to users of healthy keys. Then switch to 'The provider hangs' and see which design wins now."></div>
+<p>Neither simple design wins both days. The rule behind the third one: <b>a breaker should cover exactly the things that fail together</b>. This set is a <b>failure domain</b>. A revoked key (401) fails alone, so it counts against that key. A server that hangs takes every key with it, so a timeout counts against the provider. Microsoft's guide gives the same warning about one breaker over several independent providers (<a href="https://learn.microsoft.com/en-us/azure/architecture/patterns/circuit-breaker">Circuit Breaker pattern</a>). Rate limits need care: Groq applies them to the organisation (<a href="https://console.groq.com/docs/rate-limits">Groq docs, checked December 2026</a>), so several keys of one organisation share one limit, and a 429 on one says something about all.</p>
+<p>Two honest warnings. A breaker lives in the memory of one process, so four server processes learn four times. And a breaker gives your system a second behaviour that you rarely see. Amazon's engineers prefer to limit retries with a <b>token bucket</b>, an allowance that refills slowly, partly because breakers are hard to test and can delay recovery (<a href="https://builder.aws.com/content/3EumjoZascWd1oZiEgL8ORlv3qE/timeouts-retries-and-backoff-with-jitter">same article</a>). For a chat with a real backup, skipping a dead provider is worth it. Log every change of state, and alert on it (<a href="#operate">CI, deployment and monitoring</a>).</p>
+
+<h2>A fallback counts only if it runs in time</h2>
+<p>Now join the parts. The chain walks the providers in order. For each one it works out a time limit from the deadline, asks the breaker, makes the call, and reports what happened.</p>
+<pre><code class="lang-python"># reliable.py, part 4
+class Unavailable(Exception):
+    """No provider answered in time. Serve the fallback."""
+
+
+@dataclass
+class Provider:
+    name: str
+    call: Callable[[str], Awaitable[str]]
+    breaker: Breaker
+    cap_s: float = 4.0                     # longest we ever wait for this one
+
+
+async def ask(providers: list[Provider], prompt: str,
+              deadline: Deadline) -&gt; tuple[str, list[str]]:
+    trail = []
+    for i, p in enumerate(providers):
+        backups = sum(q.breaker.state != "open" for q in providers[i + 1:])
+        # Half of what is left if a backup is waiting, everything if this is the last.
+        limit = min(p.cap_s, deadline.remaining() / (2 if backups else 1))
+        if limit &lt; MIN_USEFUL_S:
+            trail.append(f"{p.name}: no time left")
+            break
+        if not p.breaker.allow():
+            trail.append(f"{p.name}: breaker open")
+            continue
+        try:
+            async with asyncio.timeout(limit):
+                text = (await p.call(prompt)).strip()
+            if not text:
+                raise ProviderError("empty answer")
+        except (ProviderError, TimeoutError) as e:
+            p.breaker.failure()
+            trail.append(f"{p.name}: {str(e) or 'timed out'}")
+        except BaseException:              # cancelled, or a bug of ours: not evidence
+            p.breaker.release()
+            raise
+        else:
+            p.breaker.success()
+            return text, trail + [f"{p.name}: answered"]
+    raise Unavailable("; ".join(trail))</code></pre>
+<p>Three details carry the weight:</p>
+<ul><li><b>The inner limit ends before the outer one.</b> So the chain sees a <code>TimeoutError</code>, records it and still has time to continue. That is the piece the first script was missing.</li>
+<li><b>An empty answer is a failure.</b> Status 200 with no text must not count as a success.</li>
+<li><b>Being cancelled is not evidence.</b> When the user leaves, the provider did nothing wrong. Free the trial, then pass the cancellation on.</li></ul>
+<p>One simplification: this version counts every <code>ProviderError</code> against the breaker. In your own code, leave out a 400 that your request caused, and split key faults from provider faults as in the lab.</p>
+<p>The caller owns the deadline, and holds an answer before any call starts:</p>
+<pre><code class="lang-python">import asyncio, time
+from reliable import Breaker, Deadline, Provider, Unavailable, ask
+
+
+async def hang(prompt):
+    await asyncio.sleep(3600)
+
+
+async def good(prompt):
+    await asyncio.sleep(0.1)
+    return "Your train to Leeds now leaves at 14:32 from platform 5."
+
+
+async def reply(providers, draft, budget_s):
+    try:
+        text, trail = await ask(providers, "Rephrase: " + draft, Deadline(budget_s))
+        return "llm", trail
+    except Unavailable as e:
+        return "rules", [str(e)]           # the draft was ready before any call
+
+
+async def main():
+    draft = "Leeds: departs 14:32 (was 14:20), platform 5."   # invented values
+    a = Provider("A", hang, Breaker(threshold=3))
+    b = Provider("B", good, Breaker(threshold=3))
+    for n in range(1, 6):
+        t = time.perf_counter()
+        source, trail = await reply([a, b], draft, budget_s=0.6)
+        print(f"{n}: {source:5} {time.perf_counter() - t:.2f} s  {trail}")
+
+    b.call = hang
+    b.breaker = Breaker(threshold=3)
+    t = time.perf_counter()
+    source, trail = await reply([a, b], draft, budget_s=0.6)
+    print(f"6: {source:5} {time.perf_counter() - t:.2f} s  {trail}")
+
+
+asyncio.run(main())</code></pre>
+<pre><code class="lang-text">1: llm   0.40 s  ['A: timed out', 'B: answered']
+2: llm   0.40 s  ['A: timed out', 'B: answered']
+3: llm   0.40 s  ['A: timed out', 'B: answered']
+4: llm   0.10 s  ['A: breaker open', 'B: answered']
+5: llm   0.10 s  ['A: breaker open', 'B: answered']
+6: rules 0.60 s  ['A: breaker open; B: timed out']</code></pre>
+<p>Read it as a story. Three users pay 0.3 s each to discover that A is silent. The fourth pays nothing. In request 6 both are gone, and the user still gets a true answer on time. The <code>trail</code> belongs in your logs: without it, a backup that serves every request for a week looks like a healthy day.</p>
+<h3>The last step should need no network</h3>
+<p><b>Graceful degradation</b> means giving a smaller but honest service when part of the system is gone. Plan it as steps, each depending on less than the one before:</p>
+<ol class="flow"><li><b>Best</b><span>Main model rephrases the answer</span></li><li><b>Good</b><span>Backup model does it</span></li><li><b>Plain</b><span>Rules answer, built by code from your own data</span></li><li><b>Honest</b><span>A fixed message, and a contact where the user needs one</span></li></ol>
+<p>The rules answer is the key step. It is ordinary code: look up the train, compare the new time with the old one, fill a sentence. It cannot time out or run out of credit. It must also be safe to show alone, because some day it will be.</p>
+<p>Do not degrade everything. If the check that spots an emergency fails, "carry on without it" is not a graceful step. Decide for each part whether its loss should lower quality or stop the answer (<a href="#safety">Guardrails and safety</a>).</p>
+<div class="repo"><h3>In the companion app: a chain with a last step</h3>
+<p>Open <code>project/app/pipeline.py</code>. <code>respond()</code> tries the providers in order. The first piece of text must arrive within 3 seconds, and all providers together share 10 seconds. If none of them gives usable text, <code>rules_answer()</code> quotes the closest note, with no network at all.</p>
+<p>A safety net this good can also hide a dead provider, because every reply looks normal. So the log line of each request names the provider that answered, and lists every failure before it. A rising share of backup or rules answers is the signal to watch. One thing is missing on purpose: there is no breaker, so each user pays the 3 seconds again. Adding the <code>Breaker</code> from this chapter is a good exercise.</p></div>
+
+<h2>Keep one slow part from taking all the room</h2>
+<p>Back to the 600 waiting calls from the start. Even with good timeouts, a slow provider can take every connection, and then a feature that never uses a model fails too. Ships solve this with <b>bulkheads</b>: walls inside the hull, so that one leak floods one section. In code, a bulkhead is a separate, limited pool for each dependency. The code below uses a <b>semaphore</b>, a counter of free places: a caller takes a place, and gives it back when done.</p>
+<pre><code class="lang-python">import asyncio
+
+
+class Full(Exception):
+    pass
+
+
+class Bulkhead:
+    def __init__(self, size: int):
+        self._free = asyncio.Semaphore(size)
+
+    async def __aenter__(self):
+        if self._free.locked():            # every place is taken
+            raise Full
+        await self._free.acquire()
+
+    async def __aexit__(self, *exc):
+        self._free.release()
+
+
+async def main():
+    phrasing = Bulkhead(3)                 # at most 3 slow calls in flight
+
+    async def request(n):
+        try:
+            async with phrasing:
+                await asyncio.sleep(0.05)  # a slow provider
+                return f"{n}:llm"
+        except Full:
+            return f"{n}:rules"
+    print(await asyncio.gather(*[request(n) for n in range(6)]))
+
+
+asyncio.run(main())</code></pre>
+<pre><code class="lang-text">['0:llm', '1:llm', '2:llm', '3:rules', '4:rules', '5:rules']</code></pre>
+<p>The important choice is what happens to request 4. Here it gets the rules answer at once instead of waiting in a line. A waiting line in front of a slow dependency only moves the delay. Size the pool from measurements: calls per second × seconds per call, plus some room. More in <a href="#scale">Speed, scale and cost</a>.</p>
+<h3>Hedged requests buy speed with extra calls</h3>
+<p>Sometimes a provider is healthy but one call in twenty is very slow. A <b>hedged request</b> waits a short time, then sends a second copy and keeps whichever answers first. The idea is best known from Google's paper <a href="https://research.google/pubs/the-tail-at-scale/">The Tail at Scale</a>.</p>
+<pre><code class="lang-python">async def hedged(first, backup, after_s: float):
+    tasks = [asyncio.create_task(first())]
+    try:
+        done, _ = await asyncio.wait(tasks, timeout=after_s)
+        if not done:                                   # slow: ask a second time
+            tasks.append(asyncio.create_task(backup()))
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        return done.pop().result()
+    finally:
+        for t in tasks:
+            t.cancel()                                 # stop paying for the loser</code></pre>
+<p>How much does it help? Here is the arithmetic for 1,000 invented calls. One in twenty takes 8 s, the rest take 0.8 to 1.6 s, and the second copy goes out after 2 s. In the output, p50 is the middle call, and 99% of calls finish within p99.</p>
+<pre><code class="lang-python">import random
+
+random.seed(1)
+
+
+def call_s() -&gt; float:                                 # how long one call takes
+    return 8.0 if random.random() &lt; 0.05 else random.uniform(0.8, 1.6)
+
+
+def show(name, times, calls):
+    times = sorted(times)
+    print(f"{name:15} p50 {times[500]:.1f}  p99 {times[990]:.1f}  calls {calls}")
+
+
+plain = [call_s() for _ in range(1000)]
+hedged = [t if t &lt;= 2 else min(t, 2 + call_s()) for t in plain]
+show("plain", plain, 1000)
+show("hedged after 2", hedged, 1000 + sum(t &gt; 2 for t in plain))</code></pre>
+<pre><code class="lang-text">plain           p50 1.2  p99 8.0  calls 1000
+hedged after 2  p50 1.2  p99 3.5  calls 1057</code></pre>
+<p>The p99 fell from 8 s to under 4 s, for about 6% more calls. The simulation assumes that slowness hits calls independently. When the whole provider is overloaded, the assumption is false: every call becomes slow, every call is doubled, and hedging makes the overload worse. So hedge only requests that are safe to repeat, limit the share of hedges, and stop when the breaker sees trouble. This short version also does not handle a first call that fails fast. For most chat products, a good timeout with a backup is enough.</p>
+
+<h2>Break it on purpose, before it breaks</h2>
+<p>Your fallback is code that runs only on bad days. If you never run it on a good day, the first test is an outage. <b>Fault injection</b> means making a dependency fail in a controlled way, to see whether the plan works. You don't need special tools. You need a fake that can misbehave.</p>
+<pre><code class="lang-python">import asyncio, time
+import pytest
+from reliable import (Breaker, Deadline, Provider, ProviderError, Unavailable,
+                      ask, with_retry)
+
+
+class Fake:
+    """A provider that does whatever the test asks, and counts its calls."""
+    def __init__(self, fault="good"):
+        self.fault, self.calls = fault, 0
+
+    async def __call__(self, prompt):
+        self.calls += 1
+        if self.fault == "hang":
+            await asyncio.sleep(3600)
+        if self.fault == "down":
+            raise ProviderError("connection refused")
+        return "" if self.fault == "empty" else "answer"
+
+
+def chain(*fakes, threshold=5):
+    return [Provider(str(i), f, Breaker(threshold)) for i, f in enumerate(fakes)]
+
+
+@pytest.mark.parametrize("fault", ["hang", "down", "empty"])
+def test_backup_answers_inside_the_budget(fault):
+    a, b = Fake(fault), Fake()
+    t = time.perf_counter()
+    text, trail = asyncio.run(ask(chain(a, b), "q", Deadline(0.4)))
+    assert (text, a.calls, b.calls) == ("answer", 1, 1)      # the backup really ran
+    assert time.perf_counter() - t &lt; 0.4
+
+
+def test_all_hanging_still_ends_on_time():
+    t = time.perf_counter()
+    with pytest.raises(Unavailable):
+        asyncio.run(ask(chain(Fake("hang"), Fake("hang")), "q", Deadline(0.4)))
+    assert time.perf_counter() - t &lt; 0.6
+
+
+def test_a_hanging_provider_opens_its_breaker():
+    a, b = Fake("hang"), Fake()
+    providers = chain(a, b, threshold=2)
+
+    async def three_requests():
+        for _ in range(3):
+            await ask(providers, "q", Deadline(0.4))
+    asyncio.run(three_requests())
+    assert providers[0].breaker.state == "open"
+    assert (a.calls, b.calls) == (2, 3)                      # request 3 skipped A</code></pre>
+<pre><code class="lang-text">.......                                                                  [100%]
+7 passed in 1.05s</code></pre>
+<details><summary>Show the last two tests in the file: the breaker with a fake clock, and the retry</summary>
+<pre><code class="lang-python">def test_breaker_lets_one_trial_through_after_the_cooldown():
+    now = [0.0]
+    b = Breaker(threshold=2, cooldown_s=30, clock=lambda: now[0])
+    b.failure(); b.failure()
+    assert not b.allow()
+    now[0] = 31
+    assert b.allow() and not b.allow()                       # one trial only
+    b.release()                                              # that caller went away
+    assert b.allow()
+    b.failure()
+    assert b.state == "open"
+
+
+def test_retry_waits_as_long_as_asked_and_stops_at_the_deadline():
+    waits = []
+
+    async def sleep(s):
+        waits.append(s)
+
+    async def limited():
+        raise ProviderError("429", retry_after=2.0)
+
+    async def run(budget):
+        with pytest.raises(ProviderError):
+            await with_retry(limited, Deadline(budget), rng=lambda a, b: b, sleep=sleep)
+    asyncio.run(run(10))
+    assert waits == [2.5, 3.0]                               # Retry-After plus jitter
+    waits.clear()
+    asyncio.run(run(1))
+    assert waits == []                                       # 2 s wait, 1 s left: give up now</code></pre></details>
+<p>Notice what the first test asserts: not only that the answer is right, but that <b>the backup was called</b> and that <b>it all fitted in the budget</b>. Those two lines are the difference between testing a fallback and hoping for one.</p>
+<p>Then test the tests. We removed the "half of what is left" rule, which brings back the mistake from the first script. Two tests failed, as they should:</p>
+<pre><code class="lang-text">FAILED test_backup_answers_inside_the_budget[hang]
+FAILED test_a_hanging_provider_opens_its_breaker
+2 failed, 5 passed</code></pre>
+<h3>Two tests that look right and miss this bug</h3>
+<p>The first one replaces the whole chain with one slow function and checks that the plain answer appears. That is useful, and it can never notice that the backup was skipped, because there is no backup in the test.</p>
+<p>The second one makes provider A raise an error and checks that B answered. It is closer. But an error comes back at once and leaves all the time for B, so the test passes even with the wrong limits. You need a test where A <b>hangs</b>, B is healthy, and B must answer inside the budget. The companion app has one: <code>test_hung_provider_falls_back_inside_the_budget</code> in <code>project/tests/test_app.py</code>.</p>
+<div class="try"><h3>Try it: find the hole in our tests</h3>
+<p>Delete the line <code>p.breaker.release()</code> from <code>ask()</code>, leaving <code>raise</code>. All seven tests still pass, although the code now has a serious bug. Write the test that catches it. Hint: who disappears, and in which state?</p>
+<details><summary>Show one solution</summary>
+<pre><code class="lang-python">import asyncio
+from reliable import Breaker, Deadline, Provider, ask
+
+
+def test_a_cancelled_trial_does_not_block_the_provider_forever():
+    now = [0.0]
+    breaker = Breaker(threshold=1, cooldown_s=30, clock=lambda: now[0])
+    breaker.failure()
+    now[0] = 31                                       # half-open: one trial allowed
+
+    async def hang(prompt):
+        await asyncio.sleep(3600)
+
+    async def user_leaves():
+        task = asyncio.create_task(ask([Provider("A", hang, breaker)], "q", Deadline(5)))
+        await asyncio.sleep(0.01)                     # the trial is now running
+        task.cancel()                                 # the user closes the page
+        await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(user_leaves())
+    assert breaker.allow()                            # the next user may try</code></pre>
+<p>It passes with the line and fails without it. A cancelled user during a trial is rare enough that no one sees it in a demo, and bad enough to disable a provider until the next restart.</p></details></div>
+<div class="try"><h3>Try it: predict before you run</h3>
+<p>The budget is 8 s and <code>cap_s</code> is 4 s. Providers A, B and C are all closed. A and B hang, C answers in 1 s. When does the user get the answer? What if B's breaker is open from the start?</p>
+<details><summary>Show one solution</summary>
+<p>A may use half of 8 s, so it ends at 4 s. B may use half of the remaining 4 s, so it ends at 6 s. C has 2 s left and answers at 7 s, in time. If B is open, A still has a backup, C, so A again ends at 4 s. B is skipped without waiting, and C answers at 5 s.</p>
+<p>The first result is close to the limit. If C needed 2.5 s, the user would get the rules answer. Three slow providers do not fit in 8 seconds, which is a good reason to keep a chat chain at two.</p></details></div>
+
+<h2>Common mistakes, and when to do less</h2>
+<ul>
+<li><b>The inner timeout is as long as the outer one, or longer.</b> The backup never runs and the breaker never learns.</li>
+<li><b>Trusting a read timeout as a total.</b> A slow drip passes it for as long as it likes.</li>
+<li><b>Retrying in every layer.</b> SDK, chain, endpoint and browser multiply. Choose one.</li>
+<li><b>Backoff without jitter.</b> The crowd returns together, only later.</li>
+<li><b>Retrying a write after a timeout without an idempotency key.</b> Silence does not mean that nothing happened.</li>
+<li><b>One breaker for things that fail separately.</b> A dead key closes the door on healthy ones.</li>
+<li><b>Counting your own faults against the provider.</b> A cancelled user, a full local connection pool or a 400 caused by your code is not the provider's failure.</li>
+<li><b>A silent fallback.</b> If nobody counts how often it runs, you find out from the bill or from users.</li>
+</ul>
+<h3>When you would not use all this</h3>
+<p>A nightly job with nobody waiting needs retries with long backoff, and neither tight deadlines nor hedging. A prototype with one provider needs a total timeout and an honest error message. A backup provider is not free either: it needs its own prompt testing, its own quality checks and its own privacy review, because user data now goes to a second company (<a href="#privacy">Privacy and security</a>). Amazon's engineers go further and argue against most fallback paths, because rarely used code fails when you need it (<a href="https://builder.aws.com/content/3EuS9Sakq7L3VLQIF3qzfMfke1Y/avoiding-fallback-in-distributed-systems">Avoiding fallback in distributed systems</a>). Take that as a test: keep only the fallbacks you are willing to run on purpose.</p>
+<p>If you add only one thing today, add a total deadline. If you add two, add an answer that needs no network. Everything else in this chapter makes those two better.</p>

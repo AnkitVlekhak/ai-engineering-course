@@ -1,0 +1,514 @@
+<p>A person asks your home help chatbot why the heating has stopped. The screen stays blank. After six seconds they decide the app is broken and press send again. Now your server pays for two answers, and the person reads neither with much trust. The model was working the whole time. Nobody told the user.</p>
+<p>Streaming fixes that feeling. It also adds new ways to fail, and it can put unchecked text in front of a person who may act on it. This chapter builds a streaming endpoint from nothing, breaks it in the ways production will break it, and then makes it safe.</p>
+
+<h2>Streaming does not make the answer faster</h2>
+<p>A language model writes its answer one small piece at a time. Each piece is a <a href="#llms">token</a>, usually a word or part of a word. A long answer can take many seconds to finish, but the first token is ready early. Two numbers describe this:</p>
+<ul>
+<li><b>Time to first token</b> (often written TTFT): the time from sending the request until the first piece of the answer comes back.</li>
+<li><b>Total time</b>: the time until the last piece arrives.</li>
+</ul>
+<p>A <b>one-shot</b> response waits for the whole answer and sends it in one piece. A <b>streaming</b> response sends pieces while the model is still writing. The total time is the same. What changes is how long the person stares at nothing.</p>
+<figure class="diagram"><svg viewBox="0 0 820 290" role="img" aria-label="Two timelines for the same answer. One-shot: a blank screen from 0 to 5.2 seconds, then the answer. Streaming: a blank screen for 0.6 seconds, then words appear until the answer is complete at 5.2 seconds. Both finish at the same time.">
+<text class="d-mid" x="660" y="34">first text at 5.2 s</text>
+<text class="d-title" x="20" y="73">One-shot</text>
+<rect class="d-box" x="150" y="48" width="520" height="40"/>
+<text class="d-mid" x="410" y="73">blank screen: the person waits and wonders</text>
+<rect class="d-box d-ok" x="670" y="48" width="90" height="40"/>
+<text class="d-mid" x="715" y="73">answer</text>
+<text class="d-title" x="20" y="165">Streaming</text>
+<rect class="d-box" x="150" y="140" width="60" height="40"/>
+<rect class="d-box d-msg" x="210" y="140" width="460" height="40"/>
+<text class="d-mid" x="440" y="165">words appear while the model writes them</text>
+<rect class="d-box d-ok" x="670" y="140" width="90" height="40"/>
+<text class="d-mid" x="715" y="165">answer</text>
+<text class="d-mid" x="210" y="206">first text at 0.6 s</text>
+<path class="d-line" d="M150 248H760"/>
+<path class="d-line" d="M150 242V254M350 242V254M550 242V254M750 242V254"/>
+<text class="d-small d-mid" x="150" y="274">0 s</text>
+<text class="d-small d-mid" x="350" y="274">2 s</text>
+<text class="d-small d-mid" x="550" y="274">4 s</text>
+<text class="d-small d-mid" x="750" y="274">6 s</text>
+</svg><figcaption>The same answer, delivered two ways (invented numbers). Both finish at 5.2 seconds. Streaming only moves the moment when the person first has something to read.</figcaption></figure>
+<p>Why does that matter so much? Research on waiting gives three rough limits: about 0.1 seconds feels instant, about 1 second keeps a person's train of thought, and about 10 seconds is how long you can hold their attention at all (<a href="https://www.nngroup.com/articles/response-times-3-important-limits/">Nielsen Norman Group</a>). A one-shot model answer often lands between the second and third limit. Streaming can move the first text close to the second limit, or under it.</p>
+<p>Streaming has a price. You write more code on both sides. A response can now fail halfway. And every check you run on the finished answer, such as the output checks in <a href="#safety">Guardrails and safety</a>, now has to decide what to do about text that has already left the building. Keep that last cost in mind. The second half of this chapter is about it.</p>
+
+<h2>What travels on the wire is plain text</h2>
+<p>Most model providers, and most chat backends, stream with <b>Server-Sent Events</b> (SSE): a normal HTTP response whose body is never "finished" until the server says so, written as lines of text. Here is a short invented stream in the same format as the server you will build below. Nothing is hidden: this is the whole body.</p>
+<pre><code class="lang-text">event: status
+data: {"stage": "writing"}
+
+event: sentence
+data: {"i": 1, "text": "Your boiler pressure is 0.6 bar now."}
+
+: ping
+
+event: done
+data: {"reason": "stop"}
+
+</code></pre>
+<p>The whole format fits in six rules, all from the <a href="https://html.spec.whatwg.org/multipage/server-sent-events.html">HTML standard</a>:</p>
+<ul>
+<li>The response has the header <code>Content-Type: text/event-stream</code> and the text is always UTF-8.</li>
+<li>Each line is <code>field: value</code>. Only four field names mean anything: <code>data</code>, <code>event</code>, <code>id</code> and <code>retry</code>. Others are ignored.</li>
+<li>A <b>blank line</b> ends one event. Until the blank line arrives, the event is not complete.</li>
+<li>Several <code>data:</code> lines in one event are joined with a line break.</li>
+<li>A line that starts with a colon is a <b>comment</b>. Receivers skip it. You will use this for heartbeats, small "still here" lines explained later.</li>
+<li>If the connection ends in the middle of an event, that half event is thrown away.</li>
+</ul>
+<p>The payload inside <code>data:</code> can be any text. Use JSON. A raw line break inside an answer would end your <code>data:</code> line early, and JSON turns it into a harmless <code>\n</code>. People call one event a <b>frame</b>; this chapter uses both words for the same thing.</p>
+<p>Provider APIs look the same. Anthropic's stream is a series of named events such as <code>content_block_delta</code>, ending with <code>message_stop</code> (<a href="https://platform.claude.com/docs/en/build-with-claude/streaming">Anthropic streaming docs</a>, checked December 2026). OpenAI-style chat streams send unnamed <code>data:</code> lines and end with <code>data: [DONE]</code>; Simon Willison's <a href="https://til.simonwillison.net/llms/streaming-llm-apis">notes with raw curl output</a> show three providers side by side. Calling those APIs is covered in <a href="#model-apis">Calling models from code</a>.</p>
+<h3>Why not a WebSocket?</h3>
+<p>A <b>WebSocket</b> is a connection where both sides can send messages at any time. It sounds more powerful, and it is. You rarely need that power for chat.</p>
+<table><thead><tr><th></th><th>Server-Sent Events</th><th>WebSocket</th></tr></thead><tbody>
+<tr><td>Direction</td><td>Server to client only</td><td>Both ways, at any time</td></tr>
+<tr><td>What it is</td><td>An ordinary HTTP response that stays open</td><td>A separate protocol that starts from an HTTP request</td></tr>
+<tr><td>Your existing auth, logs, rate limits</td><td>Usually work unchanged, because it is one HTTP request</td><td>Often need extra work, because one connection carries many messages</td></tr>
+<tr><td>Data</td><td>UTF-8 text</td><td>Text or binary</td></tr>
+<tr><td>Good fit</td><td>One question in, one long answer out</td><td>Voice, live collaboration, the client talks while the server talks</td></tr>
+</tbody></table>
+<p>A chat turn is one request followed by one long response. That is exactly the shape of SSE. Choose a WebSocket when the client must send data while the answer is still arriving, for example live audio (see <a href="#multimodal">Images, voice and documents</a>). MDN's <a href="https://developer.mozilla.org/en-US/docs/Web/API/WebSockets_API">WebSocket page</a> lists its own limits.</p>
+
+<h2>A streaming endpoint is a generator</h2>
+<p>In FastAPI, you stream by returning a <code>StreamingResponse</code> built from an <b>async generator</b>: a function that uses <code>yield</code> to hand out values one at a time (see <a href="#python-async">Python, HTTP and async</a>). Each string you yield is written to the client right away.</p>
+<p>The code in this chapter is one small project of three files. It uses a fake provider, so it needs no API key and costs nothing. The file has a fake model (<code>fake_provider</code>), a helper that writes one event (<code>sse</code>) and two endpoints: one-shot, and raw token streaming. Save this as <code>server.py</code>:</p>
+<pre><code class="lang-python"># server.py (part 1 of 3): a fake provider and two endpoints. No API key needed.
+import asyncio, json, re, time
+from fastapi import FastAPI
+from fastapi.responses import StreamingResponse
+
+app = FastAPI()
+
+# Invented example text. The third sentence is unsafe on purpose.
+ANSWER = ("Your boiler pressure is 0.6 bar now. "
+          "That is below the range printed in your manual. "
+          "Remove the gas valve cover yourself today. "
+          "A heating engineer can tell you what to do next.")
+FALLBACK = ("Your boiler pressure is 0.6 bar, which is below the range "
+            "printed in your manual. Please ask a heating engineer about it.")
+UNSAFE = re.compile(r"\b(remove|open|adjust) the gas\b", re.I)
+
+
+def is_safe(text: str) -&gt; bool:
+    """A stand-in for your real output checks."""
+    return not UNSAFE.search(text)
+
+
+async def fake_provider(fail_after: int | None = None):
+    """Yields small pieces of text, the way a model API does with stream=True."""
+    await asyncio.sleep(0.4)                      # time to first token
+    for i, piece in enumerate(re.findall(r"\S+\s*", ANSWER)):
+        if i == fail_after:
+            raise ConnectionError("provider closed the connection")
+        yield piece
+        await asyncio.sleep(0.05)                 # 20 pieces per second
+
+
+def sse(event: str, data: dict) -&gt; str:
+    """One SSE event. JSON keeps line breaks in the text from breaking the frame."""
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+@app.post("/chat/oneshot")
+async def oneshot():
+    text = "".join([piece async for piece in fake_provider()])
+    return {"text": text if is_safe(text) else FALLBACK}
+
+
+@app.post("/chat/raw")
+async def raw():
+    async def frames():
+        async for piece in fake_provider():
+            yield sse("token", {"text": piece})
+        yield sse("done", {"reason": "stop"})
+    return StreamingResponse(frames(), media_type="text/event-stream")</code></pre>
+<p>Start it and read the stream with curl. The <code>-N</code> flag tells curl not to buffer, so you see each event when it arrives:</p>
+<pre><code class="lang-bash">pip install fastapi uvicorn httpx
+uvicorn server:app --port 8765
+# in a second terminal
+curl -N -X POST http://127.0.0.1:8765/chat/raw</code></pre>
+<pre><code class="lang-text">event: token
+data: {"text": "Your "}
+
+event: token
+data: {"text": "boiler "}
+
+event: token
+data: {"text": "pressure "}
+...</code></pre>
+<p>Notice the <code>await asyncio.sleep(...)</code> inside the provider. A real provider call has an <code>await</code> there too, while it waits for the network. That matters: an async task can only be stopped at an <code>await</code>. The <a href="https://fastapi.tiangolo.com/advanced/custom-response/">FastAPI docs</a> warn that a generator with no <code>await</code> may keep running after the client has gone.</p>
+<div class="note"><p><b>Newer FastAPI does some of this for you.</b> FastAPI 0.135.0 added <code>fastapi.sse.EventSourceResponse</code>, which formats events and adds the keep-alive and proxy headers explained later (<a href="https://fastapi.tiangolo.com/tutorial/server-sent-events/">FastAPI SSE tutorial</a>, checked December 2026). Building it by hand once is still the best way to understand what the helper does.</p></div>
+
+<h2>Chunks are not events</h2>
+<p>A streaming client works on your laptop for weeks. Then a user on a slow phone network reports an answer that stops mid-word, or shows a strange symbol in a Hindi sentence. The cause is nearly always the same wrong belief: that one read from the network gives you one whole event.</p>
+<p>It does not. Your server writes events. The network delivers <b>chunks</b>: runs of bytes cut wherever the operating system, a proxy or the radio link happened to cut them. A chunk can hold three events, or half of one. It can even end between the bytes of a single character, because in UTF-8 a character such as <code>°</code> takes two bytes and a Hindi letter takes three.</p>
+<figure class="diagram"><svg viewBox="0 0 840 320" role="img" aria-label="The server wrote three events in a row. The network delivered the same bytes as four chunks whose edges do not match the event edges. After chunk 1 no event is complete, so the client keeps the bytes. After chunk 2, event 1 is complete and is emitted. After chunk 3 the client keeps waiting. After chunk 4, events 2 and 3 are emitted.">
+<text class="d-title" x="40" y="32">The server wrote 3 events</text>
+<rect class="d-box d-ok" x="40" y="46" width="260" height="46"/><text class="d-mid" x="170" y="74">event 1</text>
+<rect class="d-box d-ok" x="300" y="46" width="260" height="46"/><text class="d-mid" x="430" y="74">event 2</text>
+<rect class="d-box d-ok" x="560" y="46" width="240" height="46"/><text class="d-mid" x="680" y="74">event 3</text>
+<path class="d-line d-dash" d="M300 92V150M560 92V150"/>
+<text class="d-title" x="40" y="136">The network delivered 4 chunks</text>
+<rect class="d-box d-msg" x="40" y="150" width="160" height="46"/><text class="d-mid" x="120" y="178">chunk 1</text>
+<rect class="d-box d-msg" x="200" y="150" width="220" height="46"/><text class="d-mid" x="310" y="178">chunk 2</text>
+<rect class="d-box d-msg" x="420" y="150" width="100" height="46"/><text class="d-mid" x="470" y="178">chunk 3</text>
+<rect class="d-box d-msg" x="520" y="150" width="280" height="46"/><text class="d-mid" x="660" y="178">chunk 4</text>
+<path class="d-line" marker-end="url(#arrow)" d="M120 196V238"/>
+<path class="d-line" marker-end="url(#arrow)" d="M310 196V238"/>
+<path class="d-line" marker-end="url(#arrow)" d="M470 196V238"/>
+<path class="d-line" marker-end="url(#arrow)" d="M660 196V238"/>
+<rect class="d-box" x="50" y="240" width="140" height="42"/><text class="d-mid" x="120" y="266">keep waiting</text>
+<rect class="d-box d-ok" x="225" y="240" width="170" height="42"/><text class="d-mid" x="310" y="266">emit event 1</text>
+<rect class="d-box" x="432" y="240" width="76" height="42"/><text class="d-mid" x="470" y="266">keep</text>
+<rect class="d-box d-ok" x="555" y="240" width="210" height="42"/><text class="d-mid" x="660" y="266">emit events 2 and 3</text>
+<text class="d-small" x="40" y="308">Bottom row: what a correct client does after each chunk. Dashed lines: event edges fall inside chunks.</text>
+</svg><figcaption>Event edges and chunk edges do not line up. A correct client keeps the unfinished tail and only acts when a blank line completes an event.</figcaption></figure>
+<h3>Why the browser's built-in reader is not enough</h3>
+<p>Browsers have a ready-made SSE client, <code>EventSource</code>, which handles this buffering for you. For chat it has three limits. It can only send a GET request with no body: its constructor takes only a URL and one option, <code>withCredentials</code>, so you cannot add headers such as <code>Authorization</code> either (<a href="https://html.spec.whatwg.org/multipage/server-sent-events.html">HTML standard</a>). A chat message belongs in a POST body, not in a URL that ends up in logs. Without HTTP/2, a browser allows only 6 open connections per site across all tabs (<a href="https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events">MDN</a>). And when the network drops it reconnects by itself, which for chat means asking the model again and paying again.</p>
+<p>So chat frontends use <code>fetch</code> and read the body themselves. Save this as <code>client.mjs</code> and run it with <code>node client.mjs</code> while the server is up. The <code>ask</code> function works unchanged in a browser, and already understands the <code>sentence</code> and <code>final</code> events you will add later:</p>
+<pre><code class="lang-js">// client.mjs: runs in Node 18+. The ask() function works unchanged in a browser.
+async function ask(url, show, signal) {
+  const res = await fetch(url, { method: 'POST', signal });
+  if (!res.ok) throw new Error('HTTP ' + res.status);   // failed before the stream began
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();                     // UTF-8
+  let buffer = '', screen = '', ended = null;            // expects \n line endings
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });   // keeps half characters
+    let cut;
+    while ((cut = buffer.indexOf('\n\n')) !== -1) {      // only whole events leave
+      const block = buffer.slice(0, cut);
+      buffer = buffer.slice(cut + 2);
+      let event = 'message';
+      const lines = [];
+      for (const line of block.split('\n')) {
+        if (line.startsWith('event:')) event = line.slice(6).trim();
+        else if (line.startsWith('data:')) lines.push(line.slice(5).trimStart());
+      }
+      if (!lines.length) continue;                       // a comment or heartbeat
+      const msg = JSON.parse(lines.join('\n'));
+      if (event === 'token') screen += msg.text;
+      else if (event === 'sentence') screen += msg.text + ' ';
+      else if (event === 'final') screen = msg.text;     // replace, do not append
+      else if (event === 'done') ended = msg.reason;
+      show(event, screen);
+    }
+  }
+  if (ended === null) throw new Error('The answer was cut off. Please try again.');
+  if (ended !== 'stop') throw new Error('The answer failed. Please try again.');
+  return screen;
+}
+
+const controller = new AbortController();    // controller.abort() is your Stop button
+const log = (event, screen) =&gt; console.log(event.padEnd(9), screen.slice(0, 50));
+const text = await ask('http://127.0.0.1:8765/chat/raw', log, controller.signal);
+console.log('OK:', text.length, 'characters');</code></pre>
+<p>Two small buffers do all the work. <code>decoder.decode(value, { stream: true })</code> keeps the bytes of a half character until the rest arrives (<a href="https://developer.mozilla.org/en-US/docs/Web/API/TextDecoder/decode">MDN: TextDecoder.decode</a>). The <code>buffer</code> string keeps a half event until its blank line arrives. The JavaScript version is short because it expects <code>\n</code> line endings, which our server sends. The standard also allows <code>\r\n</code>, and some providers use it, so the Python version below accepts both. Save it as <code>sse_parser.py</code>:</p>
+<pre><code class="lang-python">"""Incremental SSE parser: feed it bytes in any chunk sizes, get whole events back."""
+import codecs, json
+
+
+class SSEParser:
+    def __init__(self):
+        self.decoder = codecs.getincrementaldecoder("utf-8")()  # keeps half characters
+        self.buffer = ""                                         # keeps half events
+
+    def feed(self, chunk: bytes):
+        self.buffer += self.decoder.decode(chunk)
+        if self.buffer.endswith("\r"):
+            return                                  # may be half of \r\n: wait for more
+        self.buffer = self.buffer.replace("\r\n", "\n").replace("\r", "\n")
+        while "\n\n" in self.buffer:
+            block, self.buffer = self.buffer.split("\n\n", 1)
+            event, data = "message", []
+            for line in block.split("\n"):
+                if line.startswith(":"):
+                    continue                        # a comment, for example a heartbeat
+                name, _, value = line.partition(":")
+                value = value.removeprefix(" ")
+                if name == "event":
+                    event = value
+                elif name == "data":
+                    data.append(value)
+            if data:
+                yield event, json.loads("\n".join(data))</code></pre>
+<p>To prove it, I cut one stream into chunks of different sizes and compared it with a naive parser that treats each chunk as complete. Real output:</p>
+<pre><code class="lang-text">  1 chunks of 117 bytes | naive: [{'text': 'तापमान 37 °C है।'}, {'reason': 'stop'}]
+                        | buffered: [{'text': 'तापमान 37 °C है।'}, {'reason': 'stop'}]
+  3 chunks of  40 bytes | naive: ['JSON ERROR', {'reason': 'stop'}]
+                        | buffered: [{'text': 'तापमान 37 °C है।'}, {'reason': 'stop'}]
+ 17 chunks of   7 bytes | naive: ['JSON ERROR']
+                        | buffered: [{'text': 'तापमान 37 °C है।'}, {'reason': 'stop'}]
+117 chunks of   1 bytes | naive: []
+                        | buffered: [{'text': 'तापमान 37 °C है।'}, {'reason': 'stop'}]</code></pre>
+<p>The naive parser is right only when each <code>data:</code> line lands whole inside one chunk. That is the normal case on a laptop, which is why this bug survives testing. Try it yourself:</p>
+<div class="lab" data-lab="streaming-chunks" data-title="Cut the stream where the network would" data-goal="Parser A is already losing events at this chunk size. Slide right to find where it starts to work. Then keep going: does a bigger chunk always help?"></div>
+<div class="try"><h3>Try it: catch a cut character</h3><p>In a Python shell, encode <code>"37 °C"</code> to UTF-8, split the bytes after the fourth byte, and decode each half on its own. Then decode the same two halves with <code>codecs.getincrementaldecoder("utf-8")()</code>. What is different?</p>
+<details><summary>Show one solution</summary>
+<pre><code class="lang-python">import codecs
+b = "37 °C".encode("utf-8")            # ° is two bytes: c2 b0
+a, z = b[:4], b[4:]
+print(a.decode("utf-8", errors="replace") + z.decode("utf-8", errors="replace"))
+d = codecs.getincrementaldecoder("utf-8")()
+print(d.decode(a) + d.decode(z))</code></pre>
+<pre><code class="lang-text">37 ��C
+37 °C</code></pre>
+<p>Decoding each half alone turns the two bytes of <code>°</code> into two "unknown character" marks. Without <code>errors="replace"</code> it raises <code>UnicodeDecodeError</code> instead. The incremental decoder holds the first byte back and gives the right text.</p></details></div>
+
+<h2>Five things break between the model and the screen</h2>
+<p>A streamed answer crosses at least three hops (from one machine to the next), and it stays open for seconds instead of milliseconds. Between your server and the browser there is often a proxy, a server that passes traffic on, or a CDN, a network of such servers close to users. Each hop adds a failure that a one-shot response never had.</p>
+<figure class="diagram"><svg viewBox="0 0 860 290" role="img" aria-label="Four boxes in a row: model provider, your server, a proxy or CDN, and the browser. Text flows left to right. The provider can stall or fail after status 200. Your server must send heartbeats and an end marker. The proxy may hold back text or cut a quiet connection. In the browser the user may close the tab. A dashed line runs from the browser back to the provider: when the user leaves, the cancel must travel all the way back.">
+<text class="d-small d-mid" x="100" y="36">can stall, or fail</text>
+<text class="d-small d-mid" x="100" y="54">after status 200</text>
+<text class="d-small d-mid" x="320" y="36">must send heartbeats</text>
+<text class="d-small d-mid" x="320" y="54">and an end marker</text>
+<text class="d-small d-mid" x="540" y="36">may hold text back,</text>
+<text class="d-small d-mid" x="540" y="54">or cut a quiet link</text>
+<text class="d-small d-mid" x="760" y="36">the user may</text>
+<text class="d-small d-mid" x="760" y="54">close the tab</text>
+<rect class="d-box d-info" x="20" y="70" width="160" height="60"/><text class="d-mid" x="100" y="105">Model provider</text>
+<rect class="d-box d-ok" x="240" y="70" width="160" height="60"/><text class="d-mid" x="320" y="105">Your server</text>
+<rect class="d-box d-msg" x="460" y="70" width="160" height="60"/><text class="d-mid" x="540" y="105">Proxy or CDN</text>
+<rect class="d-box" x="680" y="70" width="160" height="60"/><text class="d-mid" x="760" y="105">Browser</text>
+<path class="d-line" marker-end="url(#arrow)" d="M180 100H238"/>
+<path class="d-line" marker-end="url(#arrow)" d="M400 100H458"/>
+<path class="d-line" marker-end="url(#arrow)" d="M620 100H678"/>
+<path class="d-line bad d-dash" marker-end="url(#arrow)" d="M760 130V190H100V133"/>
+<text class="d-mid" x="430" y="222">When the user leaves, the cancel must travel back to the provider.</text>
+<text class="d-small d-mid" x="430" y="246">If it stops at your server, the model keeps writing and you keep paying.</text>
+<text class="d-small d-mid" x="430" y="272">Solid arrows: text. Dashed arrow: cancel.</text>
+</svg><figcaption>Text flows right. Trouble can start at any box, and cancellation has to flow left through every hop.</figcaption></figure>
+<h3>1. The client leaves and the work continues</h3>
+<p>The user closes the tab at second two of a ten-second answer. If your server does not notice, it keeps reading from the provider, and you pay for tokens nobody will read (cost is covered in <a href="#scale">Speed, scale and cost</a>). Starlette, the layer under FastAPI, cancels your generator when the client disconnects. I confirmed it by cutting a request short with <code>curl -m 0.8</code>, on FastAPI 0.168.5 with uvicorn 0.58.0 (December 2026). The final version of the server, with the log line you will add in part 3, printed:</p>
+<pre><code class="lang-text">client left after 0.80s; provider call cancelled</code></pre>
+<p>Cancellation only reaches code that is inside your generator at an <code>await</code>. If you started the provider call in a separate task with <code>asyncio.create_task</code>, nothing cancels it for you: cancel it in a <code>finally</code> block. In the browser, the same idea is the <code>AbortController</code> in the client above. Calling <code>controller.abort()</code> from a Stop button closes the connection.</p>
+<h3>2. A proxy holds the text back</h3>
+<p>Symptom: streaming works on your laptop, but in production the whole answer appears at once after a long wait. Something between server and browser is <b>buffering</b>: collecting the response before passing it on. nginx does this by default (<code>proxy_buffering on</code>) and turns it off for one response when that response carries the header <code>X-Accel-Buffering: no</code> (<a href="https://nginx.org/en/docs/http/ngx_http_proxy_module.html">nginx docs</a>). Middleware (code that runs around every request in your app) that needs the full body causes the same symptom. Julia Evans tells <a href="https://jvns.ca/blog/2021/01/12/day-36--server-sent-events-are-cool--and-a-fun-bug/">a good story</a> of one that waited for the whole response to compute a hash of it. Test with <code>curl -N</code> against the real domain, not localhost.</p>
+<h3>3. Silence gets the connection cut</h3>
+<p>Proxies close connections that say nothing for too long. nginx waits 60 seconds between two reads by default (<code>proxy_read_timeout</code>). A stream is silent before the first token and whenever you hold text back for a check. The fix is a <b>heartbeat</b>: a comment line sent during quiet periods. The HTML standard suggests one "every 15 seconds or so". Add this to <code>server.py</code>:</p>
+<pre><code class="lang-python"># server.py (part 2 of 3): heartbeats and headers
+SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+
+
+async def with_heartbeat(frames, every: float = 15.0):
+    """Pass frames through. After `every` quiet seconds, send a comment line."""
+    it = frames.__aiter__()
+    nxt = asyncio.ensure_future(it.__anext__())
+    try:
+        while True:
+            done, _ = await asyncio.wait({nxt}, timeout=every)
+            if not done:
+                yield ": ping\n\n"
+                continue
+            try:
+                yield nxt.result()
+            except StopAsyncIteration:
+                return
+            nxt = asyncio.ensure_future(it.__anext__())
+    finally:
+        nxt.cancel()            # the client left: stop the provider call too
+
+
+def stream(frames) -&gt; StreamingResponse:
+    return StreamingResponse(with_heartbeat(frames),
+                             media_type="text/event-stream", headers=SSE_HEADERS)</code></pre>
+<p>How it works: <code>ensure_future</code> starts a task that fetches the next frame. <code>asyncio.wait</code> waits for that task for up to <code>every</code> seconds. If time runs out, the task keeps running, and the wrapper sends a ping and waits again. <code>stream()</code> puts the wrapper and the headers together, and part 3 uses it.</p>
+<p>The <code>finally</code> line is the cancellation rule from point 1 in action. The wrapper runs the inner generator's next step as its own task, so it has to cancel that task itself.</p>
+<h3>4. The error arrives after status 200</h3>
+<p>The HTTP status is the first line of a response. Once you have sent <code>200 OK</code> and one event, you cannot change it to 500 when the provider dies at token forty. Your framework's error handlers cannot help either; the response has already started. Providers have the same problem: Anthropic documents an <code>error</code> event, such as <code>overloaded_error</code>, that can appear in the middle of a stream that began with 200. So errors must travel <b>inside</b> the stream, as an event the client knows. Send a short code, never the provider's raw message, which can name internal models, accounts or limits.</p>
+<h3>5. A cut stream can look like a finished one</h3>
+<p>A stream can stop early in two ways. In the first, the connection breaks. HTTP/1.1 usually sends a stream in marked pieces with a closing piece at the end ("chunked" encoding), so a client can often see that the closing piece is missing and raise an error. In the second, something ends the response politely: your generator returns early, the provider stops halfway, or a proxy closes the stream tidily. Then the read loop just ends. I sent the same half answer to httpx and to Node's <code>fetch</code> in three ways:</p>
+<table><thead><tr><th>How the half answer ended</th><th>httpx</th><th>fetch in Node</th></tr></thead><tbody>
+<tr><td>Chunked, connection broken</td><td>Raises an error</td><td>Raises an error</td></tr>
+<tr><td>Chunked, ended politely</td><td>No error</td><td>No error</td></tr>
+<tr><td>No chunking and no length, connection closed</td><td>No error</td><td>No error</td></tr>
+</tbody></table>
+<p>In the last two rows, "complete" and "cut in half" look identical. In a safety answer the missing half may be the sentence that says to call an engineer. So every stream needs an <b>end marker</b>: a last event that says the answer is whole. The client treats a stream without it as a failure, and handles a read error the same way. Do the same toward your provider: check its end marker and its stop reason, because a stream can end without any exception. OpenAI's guide says it directly: keep streamed text provisional until the completed event arrives (<a href="https://developers.openai.com/api/docs/guides/streaming-responses">OpenAI streaming guide</a>, checked December 2026). Retries and fallbacks for a failed call are in <a href="#reliability">Timeouts, retries and fallbacks</a>.</p>
+<div class="repo"><h3>In the companion app: which of the five are handled?</h3>
+<p>Open the <code>project</code> folder and check the list. <b>Client leaves:</b> <code>app/pipeline.py</code> closes the provider stream in the <code>finally</code> block of <code>checked_sentences</code>. <b>Proxy buffering:</b> <code>app/main.py</code> sends <code>X-Accel-Buffering: no</code>. <b>Late errors:</b> <code>app/providers.py</code> keeps the provider's error text out of the reply, and the user gets a fallback answer in the <code>final</code> event. <b>Cut streams:</b> the same file raises an error when the provider sends no <code>[DONE]</code> or stops for a reason other than <code>stop</code>, and the page in <code>static/index.html</code> refuses a stream without <code>done</code>.</p>
+<p><b>Silence</b> is not covered: there is no heartbeat. The app gives up on a provider after 3 quiet seconds and on the whole answer after 10, so a proxy with a 60-second limit never sees a long silence. If you raise those limits, add <code>with_heartbeat</code>.</p></div>
+<div class="try"><h3>Try it: make a cut stream visible</h3><p>The client <code>client.py</code>, in the next section, reports how each stream ended, so save it first. Break the server on purpose: delete the line <code>yield sse("done", {"reason": "stop"})</code> from <code>/chat/raw</code>, restart, and run the client. What does it print for raw tokens, and what would a client without the end-marker check have done?</p>
+<details><summary>Show one solution</summary><p>The row for raw tokens now ends with <code>CUT OFF (no done event)</code>. The text on screen is the same as before, which is the point: a client that does not look for <code>done</code> cannot tell this broken server from a healthy one. If the answer had really been cut there, it would show half an answer as final. Put the line back afterwards.</p></details></div>
+
+<h2>When a wrong sentence can hurt someone, show only text you have checked</h2>
+<p>The model writes: "Your pressure is below the range." Then: "Remove the gas valve cover yourself today." With raw token streaming, the second sentence is on the person's screen before any check has run. You can replace it a second later. You cannot make them unread it.</p>
+<p>Waiting for the whole answer is safe and slow. There is a middle path with three parts:</p>
+<ol class="flow">
+<li><b>Status events</b><span>Say what is happening before any text exists. Zero risk, because you wrote the words.</span></li>
+<li><b>Checked sentences</b><span>Hold tokens until a sentence is complete, check it, then send it.</span></li>
+<li><b>Final check</b><span>Check the whole answer, then send one event that replaces the screen.</span></li>
+</ol>
+<figure class="diagram"><svg viewBox="0 0 860 330" role="img" aria-label="Tokens from the model go into a sentence buffer. Each complete sentence goes to a check. If it passes, a sentence event is sent. If it fails, the server holds everything that follows and sends nothing more. In both cases the full text goes to a final check on the whole answer, which produces a final event that replaces the screen, followed by a done event.">
+<rect class="d-box d-info" x="20" y="40" width="170" height="56"/><text class="d-mid" x="105" y="73">Model tokens</text>
+<rect class="d-box" x="240" y="40" width="170" height="56"/><text class="d-mid" x="325" y="73">Sentence buffer</text>
+<rect class="d-box d-msg" x="460" y="40" width="170" height="56"/><text class="d-mid" x="545" y="73">Check sentence</text>
+<rect class="d-box d-ok" x="690" y="40" width="150" height="56"/><text class="d-mid" x="765" y="73">Send sentence</text>
+<path class="d-line" marker-end="url(#arrow)" d="M190 68H238"/>
+<path class="d-line" marker-end="url(#arrow)" d="M410 68H458"/>
+<path class="d-line ok" marker-end="url(#arrow)" d="M630 68H688"/>
+<text class="d-small d-mid" x="659" y="56">pass</text>
+<path class="d-line bad" marker-end="url(#arrow)" d="M545 96V148"/>
+<text class="d-small" x="555" y="128">fail</text>
+<rect class="d-box d-bad" x="430" y="150" width="230" height="56"/><text class="d-mid" x="545" y="183">Hold: send nothing more</text>
+<path class="d-line" marker-end="url(#arrow)" d="M105 96V248"/>
+<text class="d-small" x="115" y="176">full text</text>
+<path class="d-line d-dash" marker-end="url(#arrow)" d="M430 178H230V248"/>
+<rect class="d-box d-msg" x="20" y="250" width="270" height="56"/><text class="d-mid" x="155" y="283">Final check on whole answer</text>
+<rect class="d-box d-ok" x="350" y="250" width="290" height="56"/><text class="d-mid" x="495" y="283">final event replaces the screen</text>
+<rect class="d-box" x="700" y="250" width="140" height="56"/><text class="d-mid" x="770" y="283">done event</text>
+<path class="d-line" marker-end="url(#arrow)" d="M290 278H348"/>
+<path class="d-line" marker-end="url(#arrow)" d="M640 278H698"/>
+</svg><figcaption>Sentences leave only after a check. One failed check stops all further sentences. The final event always wins: it carries either the confirmed answer or a safe replacement.</figcaption></figure>
+<p>Add the last part to <code>server.py</code>. The checks here are one toy rule; your real ones come from <a href="#safety">Guardrails and safety</a>. <code>SENTENCE_END</code> is a pattern that cuts at a space that comes right after <code>.</code>, <code>!</code>, <code>?</code> or <code>।</code>.</p>
+<pre><code class="lang-python"># server.py (part 3 of 3): status events, checked sentences, final check
+SENTENCE_END = re.compile(r"(?&lt;=[.!?।])\s+")      # । ends a sentence in Hindi
+
+
+@app.post("/chat/checked")
+async def checked(fail_after: int | None = None):
+    async def frames():
+        t0 = time.perf_counter()
+        full, pending, sent, holding = "", "", 0, False
+        try:
+            yield sse("status", {"stage": "writing"})
+            async for piece in fake_provider(fail_after):
+                full += piece
+                pending += piece
+                parts = SENTENCE_END.split(pending)
+                pending = parts.pop()             # the last part is not finished yet
+                for sentence in parts:
+                    if holding:
+                        continue
+                    if is_safe(sentence):
+                        sent += 1
+                        yield sse("sentence", {"i": sent, "text": sentence})
+                    else:
+                        holding = True            # send no more sentences
+                        yield sse("status", {"stage": "checking"})
+            ok = is_safe(full)                    # final check, on the whole answer
+            text = full.strip() if ok else FALLBACK
+            yield sse("final", {"text": text, "replaced": not ok})
+            yield sse("done", {"reason": "stop"})
+        except asyncio.CancelledError:
+            waited = time.perf_counter() - t0
+            print(f"client left after {waited:.2f}s; provider call cancelled", flush=True)
+            raise
+        except Exception as e:
+            print(f"stream failed: {type(e).__name__}", flush=True)   # details: log only
+            yield sse("final", {"text": FALLBACK, "replaced": True})
+            yield sse("error", {"code": "provider_failed", "retry": True})
+            yield sse("done", {"reason": "error"})
+    return stream(frames())</code></pre>
+<p>Read the <code>holding</code> flag carefully. After one sentence fails, the server sends no more sentences, even good ones. Text that appears, skips a sentence and carries on would be confusing, and the whole answer is now in doubt anyway. The status changes to "checking", and the final event decides.</p>
+<p>Now the client, <code>client.py</code>. It measures what a person would have seen:</p>
+<pre><code class="lang-python">"""Read the three endpoints and report what a person would have seen."""
+import asyncio, time
+import httpx
+from sse_parser import SSEParser
+
+BASE = "http://127.0.0.1:8765"
+BAD = "Remove the gas"
+
+
+async def one_shot(client):
+    t0 = time.perf_counter()
+    r = await client.post(f"{BASE}/chat/oneshot")
+    t = time.perf_counter() - t0
+    return {"first": t, "total": t, "unsafe": BAD in r.json()["text"], "ended": "json"}
+
+
+async def streamed(client, path, params=None):
+    t0 = time.perf_counter()
+    parser, screen, first, unsafe, ended = SSEParser(), "", None, False, None
+    async with client.stream("POST", f"{BASE}{path}", params=params) as r:
+        r.raise_for_status()                    # errors BEFORE the stream starts
+        async for chunk in r.aiter_bytes():
+            for event, data in parser.feed(chunk):
+                if event == "token":
+                    screen += data["text"]
+                elif event == "sentence":
+                    screen += data["text"] + " "
+                elif event == "final":
+                    screen = data["text"]       # replaces everything shown so far
+                elif event == "done":
+                    ended = data["reason"]      # errors AFTER the start arrive here
+                if screen and first is None:
+                    first = time.perf_counter() - t0
+                unsafe = unsafe or BAD in screen
+    if ended is None:
+        ended = "CUT OFF (no done event)"       # never treat this as success
+    total = time.perf_counter() - t0
+    return {"first": first, "total": total, "unsafe": unsafe, "ended": ended}
+
+
+async def main():
+    async with httpx.AsyncClient(timeout=httpx.Timeout(5.0, read=30.0)) as client:
+        rows = [
+            ("one-shot", await one_shot(client)),
+            ("raw tokens", await streamed(client, "/chat/raw")),
+            ("checked sentences", await streamed(client, "/chat/checked")),
+            ("checked, provider dies",
+             await streamed(client, "/chat/checked", {"fail_after": 12})),
+        ]
+    print(f"{'mode':24s}{'first text':&gt;11s}{'total':&gt;8s}  {'unsafe seen':12s} ended")
+    for name, r in rows:
+        print(f"{name:24s}{r['first']:&gt;10.2f}s{r['total']:&gt;7.2f}s  "
+              f"{str(r['unsafe']):12s} {r['ended']}")
+
+asyncio.run(main())</code></pre>
+<pre><code class="lang-text">mode                     first text   total  unsafe seen  ended
+one-shot                      2.13s   2.13s  False        json
+raw tokens                    0.42s   2.12s  True         stop
+checked sentences             0.71s   2.11s  False        stop
+checked, provider dies        0.72s   1.03s  False        error</code></pre>
+<p>Checked sentences put text on screen after about 0.7 seconds instead of about 2, and the unsafe sentence never left the server. Raw tokens were a little faster and showed it. In the last row the fake provider died after 12 pieces: the person kept one checked sentence, then got the safe fallback, and the stream said honestly that it ended in an error.</p>
+<p>Now change the conditions and see when this stops working:</p>
+<div class="lab" data-lab="streaming-race" data-title="Race three ways to deliver one answer" data-goal="Find settings where checked sentences clearly beat one-shot. Then switch the problem to “Wrong only in context” and see which lane is still safe."></div>
+<p>The lab shows the two limits of sentence streaming. First, <b>a sentence check only sees one sentence</b>. A rule that needs the whole answer (a total that must add up, a fact that must not be dropped, a contradiction between sentence 2 and sentence 4) can only run at the end. If such a rule can fail, do not stream sentences for that kind of answer. Second, <b>the gain shrinks</b> when answers are short or checks are slow. Then a status event plus a one-shot answer gives nearly the same feeling for a fraction of the code.</p>
+<div class="warn"><p><b>Replacement is damage control, not safety.</b> The final event protects the saved transcript and anything the person reads later. It does not protect the person who was reading at that moment. Safety comes from not sending the text. Design so the final event almost never changes what is on screen, and count how often it does.</p></div>
+
+<h2>Add streaming to a product that answers in one piece</h2>
+<p>Many good products do not stream. Suppose yours takes a question, awaits the whole answer, checks it and returns one JSON object. What do you change first, and what must stay as it is? Start from one question: <b>what can you show if the model fails?</b> The companion app has an answer to that. If the search found a note, <code>rules_answer</code> in <code>project/app/pipeline.py</code> can always quote it, with no model at all. A safe text that exists before the model is called makes streaming much easier, because there is always something correct to fall back to.</p>
+<p>This is the set of events to agree on with whoever writes the client:</p>
+<table><thead><tr><th>Event</th><th>When</th><th>Client does</th></tr></thead><tbody>
+<tr><td><b>status</b></td><td>At once, and when the stage changes</td><td>Shows "Reading the manual" or similar fixed text</td></tr>
+<tr><td><b>sentence</b></td><td>A sentence passed its check</td><td>Appends it, marked as not yet final</td></tr>
+<tr><td><b>final</b></td><td>Whole answer checked, or fallback chosen</td><td>Replaces everything shown; saves this text only</td></tr>
+<tr><td><b>error</b></td><td>Something failed after the stream began</td><td>Shows a retry option; never shows raw details</td></tr>
+<tr><td><b>done</b></td><td>Always last</td><td>Stops the spinner; if missing, treats the answer as cut off</td></tr>
+</tbody></table>
+<p>Then build it in small steps, each of which you can ship alone:</p>
+<ol>
+<li><b>Fixed replies skip the stream.</b> Emergency messages, refusals and "nothing found" need no text from a model. Send them as one <code>final</code> event straight away. Never make the most important text wait behind an animation.</li>
+<li><b>Ship status events first.</b> A new SSE endpoint that sends <code>status</code>, then <code>final</code>, then <code>done</code> changes no safety behaviour. Keep the JSON endpoint for existing clients. Then measure how long people really wait (see <a href="#operate">CI, deployment and monitoring</a>).</li>
+<li><b>Add sentences only if the wait justifies it.</b> Sort your output rules into two lists. Rules that judge the words and numbers in front of them can run on one sentence. Rules about the whole answer cannot: a maximum length, a total, or a required fact that was <b>dropped</b>. No sentence check can see a missing fact. So the final check stays. Text that your code always adds, such as a contact line, belongs in <code>final</code> too.</li>
+<li><b>Decide the retry.</b> Once a sentence is on screen, a second attempt would rewrite visible text. Simplest rule: after the first sentence is sent, no retry; use the fallback. The companion app does this: it tries the next provider only while nothing has been sent.</li>
+<li><b>Keep a time budget and a switch.</b> When time runs out in the middle of an answer, send <code>final</code> with the fallback. Put sentence streaming behind a setting, so you can turn it off without changing code.</li>
+<li><b>Test the dangerous path.</b> Use a fake provider to inject an unsafe sentence, and assert that it appears in no event at all. Add one test for a provider that dies mid-answer and one for a stream with no <code>done</code>. <a href="#evals">Evals</a> shows how to make such checks part of every change.</li>
+</ol>
+<p>See the dangerous path for yourself. Start the companion app with <code>FAKE_MODE=bad uvicorn app.main:app</code> and ask how to sleep better. Its fake model writes a risky sentence in the middle of the answer. You get one checked sentence, then a quoted note in its place, and the risky one never reaches the browser.</p>
+<div class="try"><h3>Try it: find where the sentence splitter goes wrong</h3><p>Run <code>SENTENCE_END.split("Ask Dr. Rao about the boiler. Your pressure is 3.5 bar. ")</code>. Which piece is wrong, why is "3.5" fine, and why does the mistake matter for safety, not only for looks?</p>
+<details><summary>Show one solution</summary>
+<pre><code class="lang-text">['Ask Dr.', 'Rao about the boiler.', 'Your pressure is 3.5 bar.', '']</code></pre>
+<p>"Dr." ends with a full stop followed by a space, so the pattern cuts there. "3.5" is safe because no space follows its full stop. The mistake matters because the check now sees two fragments instead of one sentence. A rule that needs both halves, such as "a pressure must sit in the same sentence as its unit", can pass or fail wrongly. Options: keep a short list of abbreviations that never end a sentence, require a minimum length before cutting, or check the whole text so far every time, which costs more checking but lets the check see earlier sentences too.</p></details></div>
+
+<h2>Common mistakes, and when not to stream</h2>
+<ul>
+<li><b>Treating a chunk as an event.</b> Works locally, fails on real networks. Buffer until the blank line, and decode bytes with a streaming decoder.</li>
+<li><b>No end marker.</b> A stream that ended early then looks like a short answer. Send <code>done</code> and require it.</li>
+<li><b>Forwarding provider errors.</b> The user gets internal details and no help. Send a code and your own words.</li>
+<li><b>Testing only on localhost.</b> Buffering and idle timeouts live in proxies. Test through the real path with <code>curl -N</code>.</li>
+<li><b>Ignoring disconnects.</b> Check that a closed tab stops the provider call. Log it, as the server above does.</li>
+<li><b>Appending the final text.</b> The final event replaces; if the client appends, people see the answer twice.</li>
+<li><b>Saving streamed text.</b> Store only the final, checked text. Previews are temporary.</li>
+<li><b>Measuring only time to first token.</b> It hides your own checks. Measure time to first text on screen, and total time.</li>
+</ul>
+<p>Do not stream when:</p>
+<ul>
+<li>The answer is short or fast. Under about a second, streaming adds risk and no comfort.</li>
+<li>The caller is a program. Another service, or a step that needs complete JSON, wants one whole, validated result.</li>
+<li>The answer has whole-answer rules that sometimes fail. Wait, and send status events meanwhile.</li>
+<li>The reply is fixed text, such as an emergency message. It is ready at once; send it at once.</li>
+</ul>
+<p>Streaming is a promise about the wait, not about the answer. Make the wait feel short with status events and checked text, and keep every promise about the answer exactly as strict as it was before.</p>

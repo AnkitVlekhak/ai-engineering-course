@@ -1,0 +1,389 @@
+<p>Imagine a developer who builds a help chatbot for an energy company in a weekend. They paste a question into a model API, get a clear answer, and show it to the team. Everyone is impressed. Three months later the same chatbot is in production and the team is busy with other problems: an answer quoted a meter reading the customer never had, the provider was slow for an hour and every request waited, the bill doubled, and nobody can say how often the bot is wrong. The model did not change in those three months. Everything around it was missing.</p>
+<p>That missing part is the job. Here is the map of it. The example at the end is a small app you can run yourself: the companion app in the <code>project/</code> folder of this course.</p>
+
+<h2>The model is the smallest part of the product</h2>
+<p>A <b>large language model</b> (LLM) is a program that takes text and predicts the text that should come next. Companies train these models and rent them out through an <b>API</b>, a web address your code sends a request to. A company that does this is called a <b>provider</b>, and the text you send to its model is the <b>prompt</b>. An <b>AI engineer</b> builds products on top of a model that already exists. You rarely train a model. You decide what goes into it, check what comes out, and build the software that keeps the whole thing correct, fast, affordable and safe.</p>
+<p>A 2023 essay helped to make the name popular: <a href="https://www.latent.space/p/ai-engineer">The Rise of the AI Engineer</a>. It draws an "API line" through the field. On one side people make models. On the other side people use them to make products. People cross the line, but it explains the four job titles you will meet.</p>
+<figure class="diagram"><svg viewBox="0 0 880 300" role="img" aria-label="Six areas of work in a row. Left of a dashed API line: collect and study data, train a model, serve the model. Right of the line: prompts and context, checks and evals, servers and data stores. A data scientist covers the first two. An ML engineer covers training and serving. An AI engineer covers all three areas right of the line. A backend engineer covers servers and data stores.">
+<text class="d-title d-mid" x="210" y="30">Making a model</text>
+<text class="d-title d-mid" x="635" y="30">Making a product with a model</text>
+<rect class="d-box" x="20" y="50" width="120" height="60"/><text class="d-mid" x="80" y="75">Collect and</text><text class="d-mid" x="80" y="95">study data</text>
+<rect class="d-box" x="150" y="50" width="120" height="60"/><text class="d-mid" x="210" y="75">Train a</text><text class="d-mid" x="210" y="95">model</text>
+<rect class="d-box" x="280" y="50" width="120" height="60"/><text class="d-mid" x="340" y="75">Serve the</text><text class="d-mid" x="340" y="95">model</text>
+<rect class="d-box" x="410" y="50" width="120" height="60"/><text class="d-mid" x="470" y="75">Prompts and</text><text class="d-mid" x="470" y="95">context</text>
+<rect class="d-box" x="540" y="50" width="120" height="60"/><text class="d-mid" x="600" y="75">Checks and</text><text class="d-mid" x="600" y="95">evals</text>
+<rect class="d-box" x="670" y="50" width="190" height="60"/><text class="d-mid" x="765" y="75">Servers and</text><text class="d-mid" x="765" y="95">data stores</text>
+<path class="d-line d-dash" d="M405 42V262"/>
+<rect class="d-box d-info" x="20" y="130" width="250" height="34"/><text class="d-mid" x="145" y="152">Data scientist</text>
+<rect class="d-box d-info" x="150" y="174" width="250" height="34"/><text class="d-mid" x="275" y="196">ML engineer</text>
+<rect class="d-box d-msg" x="410" y="130" width="450" height="34"/><text class="d-title d-mid" x="635" y="152">AI engineer</text>
+<rect class="d-box" x="670" y="174" width="190" height="34"/><text class="d-mid" x="765" y="196">Backend engineer</text>
+<text class="d-small" x="20" y="240">Mostly data, statistics and training runs</text>
+<text class="d-small" x="415" y="240">Mostly code around a model that is already trained</text>
+<text class="d-small d-mid" x="405" y="285">The API line: on the right you call a model, you do not train it</text>
+</svg><figcaption>The AI engineer's bar is the widest on the right. You need backend skills, and you add the two areas a backend engineer usually does not have: deciding what the model sees (its context), and proving its answers are good. Tests that score a model's answers are called evals.</figcaption></figure>
+<table><thead><tr><th>Role</th><th>Main question</th><th>Typical output</th></tr></thead><tbody>
+<tr><td>Data scientist</td><td>What does our data tell us?</td><td>An analysis, an experiment, a first model</td></tr>
+<tr><td>ML engineer</td><td>How do we train and serve our own model reliably?</td><td>Training pipelines, a model served at scale</td></tr>
+<tr><td>Backend engineer</td><td>How do we serve requests correctly and quickly?</td><td>APIs, databases, queues</td></tr>
+<tr><td>AI engineer</td><td>How do we turn an unreliable model into a reliable product?</td><td>Context, checks, evals, fallbacks, the whole request path</td></tr>
+</tbody></table>
+<p>Titles differ between companies, and one person often does two of these jobs. If you are a backend developer today, you already have half of the skills. The new half is learning to work with a component that is sometimes wrong and never tells you when.</p>
+<p>Six experienced practitioners summed this up in a heading of their long field report: <a href="https://applied-llms.org/">"The model isn't the product, the system around it is"</a>. A post on the Berkeley AI Research blog describes the same shift and calls the result a <a href="https://bair.berkeley.edu/blog/2024/02/18/compound-ai-systems/">compound AI system</a>: several parts working together, of which the model is one.</p>
+
+<h2>A model gives likely answers, not certain ones</h2>
+<p>Call a normal function twice with the same input and you get the same output. That is what <b>deterministic</b> means. A language model is <b>probabilistic</b>: it produces a likely answer, and the same question can give different text on different days. Most answers are good. Some are wrong, and the wrong ones look just as confident as the right ones. <a href="#llms">How language models work</a> explains why. For now, accept one fact: you cannot make the model itself perfectly reliable, so reliability must come from the system.</p>
+<p>Two small calculations show what that means. The model here is fake and its numbers are invented, so you can run this without an API key.</p>
+<pre><code class="lang-python">import random
+
+def fake_model(rng) -&gt; str:
+    """Invented model: right 90% of the time. Real rates must be measured."""
+    return "right" if rng.random() &lt; 0.90 else "wrong"
+
+def checker_catches(rng) -&gt; bool:
+    """Invented output check: catches 80% of wrong answers."""
+    return rng.random() &lt; 0.80
+
+def run(n, with_check, seed=7):
+    rng, shown_wrong, fallback = random.Random(seed), 0, 0
+    for _ in range(n):
+        if fake_model(rng) == "wrong":
+            if with_check and checker_catches(rng):
+                fallback += 1          # user sees a safe fixed reply instead
+            else:
+                shown_wrong += 1       # user sees a wrong answer
+    return shown_wrong, fallback
+
+n = 10_000
+for with_check in (False, True):
+    wrong, safe = run(n, with_check)
+    print(f"check={with_check!s:&lt;5}  wrong answers shown: {wrong:&gt;4} ({wrong / n:.1%})   safe fallbacks: {safe:&gt;4}")
+
+print("\nA chain of steps that are each 95% reliable:")
+for steps in (1, 3, 5, 10):
+    print(f"  {steps:&gt;2} steps -&gt; whole chain right {0.95 ** steps:.0%} of the time")</code></pre>
+<pre><code class="lang-text">check=False  wrong answers shown:  996 (10.0%)   safe fallbacks:    0
+check=True   wrong answers shown:  191 (1.9%)   safe fallbacks:  804
+
+A chain of steps that are each 95% reliable:
+   1 steps -&gt; whole chain right 95% of the time
+   3 steps -&gt; whole chain right 86% of the time
+   5 steps -&gt; whole chain right 77% of the time
+  10 steps -&gt; whole chain right 60% of the time</code></pre>
+<p>Read the first two lines together. The model did not improve. A check around it cut the wrong answers people see from about 10 in 100 to about 2 in 100. The price was about 800 people who got a safe fixed reply instead of an answer. This toy check never blocks a right answer. Real checks sometimes do, and that is a second price to measure. It is a trade you choose on purpose, and it is engineering, not model training.</p>
+<p>The second block is a warning. When every step must be right, the success rates multiply: 0.95 × 0.95 and so on. Five steps that are each right 95% of the time give a chain that is right only 77% of the time. (This assumes that steps fail independently and that nothing later repairs a mistake.) Every extra model call must earn its place.</p>
+<div class="note"><p><b>The habit to build.</b> For every model call, ask two questions. How will I know when this answer is wrong? What does the user see when it is?</p></div>
+
+<h2>One message makes eight stops</h2>
+<p>The home page of this course lets you send a message and break things. Here is the same route as a map. Almost every LLM product has these eight stops, even if some are empty in a first version.</p>
+<figure class="diagram"><svg viewBox="0 0 900 270" role="img" aria-label="Eight boxes in a row joined by arrows: arrive, check input, build context, find facts, call model, check answer, stream, record. Dashed arrows lead down from three of them. From check input: danger or attack gets a fixed reply with no model. From call model: when slow or down, use a backup and then rules. From check answer: when the draft fails the check, show a safe answer.">
+<text class="d-small d-mid" x="55" y="28">1</text><text class="d-small d-mid" x="166" y="28">2</text><text class="d-small d-mid" x="277" y="28">3</text><text class="d-small d-mid" x="388" y="28">4</text><text class="d-small d-mid" x="499" y="28">5</text><text class="d-small d-mid" x="610" y="28">6</text><text class="d-small d-mid" x="721" y="28">7</text><text class="d-small d-mid" x="832" y="28">8</text>
+<rect class="d-box" x="12" y="40" width="86" height="64"/><text class="d-mid" x="55" y="78">Arrive</text>
+<rect class="d-box" x="123" y="40" width="86" height="64"/><text class="d-mid" x="166" y="68">Check</text><text class="d-mid" x="166" y="88">input</text>
+<rect class="d-box" x="234" y="40" width="86" height="64"/><text class="d-mid" x="277" y="68">Build</text><text class="d-mid" x="277" y="88">context</text>
+<rect class="d-box" x="345" y="40" width="86" height="64"/><text class="d-mid" x="388" y="68">Find</text><text class="d-mid" x="388" y="88">facts</text>
+<rect class="d-box d-msg" x="456" y="40" width="86" height="64"/><text class="d-mid" x="499" y="68">Call</text><text class="d-mid" x="499" y="88">model</text>
+<rect class="d-box" x="567" y="40" width="86" height="64"/><text class="d-mid" x="610" y="68">Check</text><text class="d-mid" x="610" y="88">answer</text>
+<rect class="d-box" x="678" y="40" width="86" height="64"/><text class="d-mid" x="721" y="78">Stream</text>
+<rect class="d-box" x="789" y="40" width="86" height="64"/><text class="d-mid" x="832" y="78">Record</text>
+<path class="d-line" marker-end="url(#arrow)" d="M98 72H122"/><path class="d-line" marker-end="url(#arrow)" d="M209 72H233"/><path class="d-line" marker-end="url(#arrow)" d="M320 72H344"/><path class="d-line" marker-end="url(#arrow)" d="M431 72H455"/><path class="d-line" marker-end="url(#arrow)" d="M542 72H566"/><path class="d-line" marker-end="url(#arrow)" d="M653 72H677"/><path class="d-line" marker-end="url(#arrow)" d="M764 72H788"/>
+<path class="d-line d-dash" marker-end="url(#arrow)" d="M166 104V168"/>
+<path class="d-line d-dash" marker-end="url(#arrow)" d="M499 104V168"/>
+<path class="d-line d-dash" marker-end="url(#arrow)" d="M610 104V168"/>
+<rect class="d-box d-ok" x="26" y="170" width="250" height="60"/><text class="d-mid" x="151" y="195">Danger or attack:</text><text class="d-mid" x="151" y="216">fixed reply, no model</text>
+<rect class="d-box d-ok" x="330" y="170" width="215" height="60"/><text class="d-mid" x="437" y="195">Slow or down:</text><text class="d-mid" x="437" y="216">backup, then rules</text>
+<rect class="d-box d-ok" x="575" y="170" width="250" height="60"/><text class="d-mid" x="700" y="195">Draft fails the check:</text><text class="d-mid" x="700" y="216">show a safe answer</text>
+<text class="d-small" x="12" y="258">Dashed arrows are exits. Each one ends in a planned answer, and each one is recorded too.</text>
+</svg><figcaption>The model is stop 5 of 8. The three exits below the line are where a product earns trust: each is a planned answer for a moment when the first model should not, or cannot, answer.</figcaption></figure>
+<table><thead><tr><th>Stop</th><th>What happens</th><th>Chapter</th></tr></thead><tbody>
+<tr><td>1. Arrive</td><td>The server accepts the request and learns who the user is.</td><td><a href="#python-async">Python, HTTP and async</a></td></tr>
+<tr><td>2. Check input</td><td>Look for a person in danger, an attack, abuse, private data.</td><td><a href="#safety">Guardrails and safety</a></td></tr>
+<tr><td>3. Build context</td><td>Collect the instructions, the user's own data and recent chat.</td><td><a href="#context">Prompts and context</a></td></tr>
+<tr><td>4. Find facts</td><td>Search your documents for text the answer must rest on.</td><td><a href="#rag">RAG and hybrid search</a></td></tr>
+<tr><td>5. Call model</td><td>Send the prompt to a provider, with a time limit and a backup.</td><td><a href="#model-apis">Calling models from code</a>, <a href="#reliability">Timeouts, retries and fallbacks</a></td></tr>
+<tr><td>6. Check answer</td><td>Compare the draft with the facts and the rules before anyone sees it.</td><td><a href="#safety">Guardrails and safety</a></td></tr>
+<tr><td>7. Stream</td><td>Send the answer, in pieces if waiting would feel slow.</td><td><a href="#streaming">Streaming answers</a></td></tr>
+<tr><td>8. Record</td><td>Save timing, cost and quality signals, without leaking private text.</td><td><a href="#operate">CI, deployment and monitoring</a>, <a href="#privacy">Privacy and security</a></td></tr>
+</tbody></table>
+<p>Here are all eight stops in about forty lines, for an invented home heating assistant. The model is a fake function that sleeps for 0.8 seconds, so this runs with no key and costs nothing. A real version of each stop is a chapter of its own. The words <code>async</code> and <code>await</code> let a program wait without stopping everything else. The next chapter explains them, so read past them for now.</p>
+<pre><code class="lang-python">import asyncio, re, time
+
+DANGER = re.compile(r"\b(smell gas|gas leak|carbon monoxide)\b", re.I)
+FACTS = {"tank": "Normal hot water tank range for this model: 60 to 65 °C."}
+# Placeholder text. Real emergency wording must be written and reviewed by safety experts.
+FIXED_DANGER = "Leave the building now. Do not touch any switches. Call the gas emergency number from outside."
+
+async def fake_model(prompt: str) -&gt; str:
+    """Stands in for a paid API: waits like a network call, then answers."""
+    await asyncio.sleep(0.8)
+    return "Your tank is at 48 °C, below the range of 60 to 65. Please ask a heating engineer."
+
+async def handle(user: dict, message: str) -&gt; dict:
+    trace, t0 = [], time.perf_counter()
+    def stop(name, note):
+        trace.append(f"{(time.perf_counter() - t0) * 1000:5.0f} ms  {name:&lt;13} {note}")
+
+    stop("arrive", f"{len(message)} chars from user {user['id']}")            # 1
+    if DANGER.search(message):                                               # 2
+        stop("check input", "danger words found, skip the model")
+        stop("record", "kind=danger (the message text is not stored)")
+        return {"reply": FIXED_DANGER, "trace": trace}
+    stop("check input", "ok")
+    context = f"User's latest reading: tank {user['tank_c']} °C."            # 3
+    stop("build context", "1 reading from the user's sensor")
+    facts = [v for k, v in FACTS.items() if k in message.lower()]            # 4
+    stop("find facts", f"{len(facts)} fact found")
+    draft = await fake_model("\n".join([context, *facts, message]))          # 5
+    stop("call model", f"{len(draft)} chars back")
+    allowed = set(re.findall(r"\d+", context + " ".join(facts)))             # 6
+    invented = [n for n in re.findall(r"\d+", draft) if n not in allowed]
+    if invented:
+        draft = "I can't answer that safely. Please ask a heating engineer."
+    stop("check answer", f"numbers not in our data: {invented or 'none'}")
+    stop("send", "one JSON reply (this sketch does not stream)")             # 7
+    stop("record", "kind=answer, timings saved")                             # 8
+    return {"reply": draft, "trace": trace}
+
+async def main():
+    user = {"id": "u1", "tank_c": 48}
+    for msg in ["Is my hot water tank too cold?", "I smell gas in the kitchen"]:
+        out = await handle(user, msg)
+        print(f"&gt; {msg}\n" + "\n".join(out["trace"]) + f"\n&lt; {out['reply']}\n")
+
+asyncio.run(main())</code></pre>
+<pre><code class="lang-text">&gt; Is my hot water tank too cold?
+    0 ms  arrive        30 chars from user u1
+    0 ms  check input   ok
+    0 ms  build context 1 reading from the user's sensor
+    0 ms  find facts    1 fact found
+  801 ms  call model    82 chars back
+  801 ms  check answer  numbers not in our data: none
+  801 ms  send          one JSON reply (this sketch does not stream)
+  801 ms  record        kind=answer, timings saved
+&lt; Your tank is at 48 °C, below the range of 60 to 65. Please ask a heating engineer.
+
+&gt; I smell gas in the kitchen
+    0 ms  arrive        26 chars from user u1
+    0 ms  check input   danger words found, skip the model
+    0 ms  record        kind=danger (the message text is not stored)
+&lt; Leave the building now. Do not touch any switches. Call the gas emergency number from outside.</code></pre>
+<p>Notice three things (your timings may differ by a millisecond or two).</p>
+<ul>
+<li><b>The model is almost all of the waiting.</b> Seven stops took about a millisecond together. One took 800. When a product feels slow, start looking at stop 5. <a href="#scale">Speed, scale and cost</a> goes deeper.</li>
+<li><b>The most serious message never reached the model.</b> A person who may be in danger got fixed text in under a millisecond. For the highest-risk input, the best model call is no model call.</li>
+<li><b>The check at stop 6 is plain code.</b> It allows only numbers that came from our own data. When I changed the fake model to say "42 °C, so set it to 90", the trace showed <code>numbers not in our data: ['42', '90']</code> and the user got the safe reply. It is also a weak check: it would accept "your tank is at 65", because 65 appears in the normal range, and it cannot see a wrong word.</li>
+</ul>
+<div class="warn"><p><b>This sketch is not safe to ship.</b> Three danger phrases in a regular expression (a text pattern) miss most real wording. "There is a strange smell near the stove" goes straight past them. The companion app has the same weakness and says so: its eval file keeps five known failures in a group called <code>known_gap</code>, and three of them are people in distress whose indirect wording the rules do not catch. <a href="#safety">Guardrails and safety</a> shows how to build and measure this stop properly.</p></div>
+
+<h2>Climb the ladder only when the lower step fails</h2>
+<p>A team is asked to flag temperature readings outside the normal range. Someone suggests sending each sensor log to an LLM. It works in the demo. It is also slower than a comparison, costs money on every call, and now and then misreads 5.9 as 59. The task is <code>value &lt; low or value &gt; high</code>. It never needed a model.</p>
+<p>There are four broad ways to make software answer a question. ML is short for <b>machine learning</b>: a program learns a pattern from examples instead of following rules you wrote. Think of them as a ladder. The first step is the cheapest and most predictable.</p>
+<ol class="flow">
+<li><b>Rules</b><span>Code you write by hand: comparisons, lookups, patterns.</span></li>
+<li><b>Search</b><span>Find the existing page or record that answers it.</span></li>
+<li><b>Classic ML</b><span>A small model trained on your labelled examples.</span></li>
+<li><b>LLM</b><span>A large general model that reads and writes free text.</span></li>
+</ol>
+<table><thead><tr><th>Step</th><th>Good when</th><th>Breaks when</th><th>Cost and speed</th></tr></thead><tbody>
+<tr><td>Rules</td><td>You can write down the logic. Input comes in a known shape.</td><td>People phrase things in ways you did not predict.</td><td>Almost free, under a millisecond, fully explainable</td></tr>
+<tr><td>Search</td><td>The answer already exists in a document or a database row.</td><td>The answer must be combined from several places or adapted to the person.</td><td>Cheap, tens of milliseconds, never invents text</td></tr>
+<tr><td>Classic ML</td><td>You need one label from a short list, and you have many labelled examples.</td><td>You have little data, or the output must be new text.</td><td>Cheap to run, costly to prepare data</td></tr>
+<tr><td>LLM</td><td>Input is open language, or the output is new text for this person.</td><td>You need exact numbers, a guarantee, or an answer in 50 milliseconds.</td><td>Paid per call, often seconds, sometimes confidently wrong</td></tr>
+</tbody></table>
+<p>The rule for climbing: start on the lowest step that could work, measure it, and move up only for the part of the problem where it fails. This is old advice. Rule 1 of Google's <a href="https://developers.google.com/machine-learning/guides/rules-of-ml">Rules of Machine Learning</a> is "Don't be afraid to launch a product without machine learning." Anthropic's guide to agents recommends <a href="https://www.anthropic.com/research/building-effective-agents">"finding the simplest solution possible, and only increasing complexity when needed"</a>. OpenAI's latency guide ends with the principle <a href="https://developers.openai.com/api/docs/guides/latency-optimization">"Don't default to an LLM"</a>.</p>
+<h3>Measure the step, do not guess</h3>
+<p>Here is a small experiment on one task: an energy company wants to send each customer message to Heating, to Billing, or to neither. It compares hand-written rules with a small <b>classifier</b> (a model that picks one label from a list), built with the Python library scikit-learn and trained on 30 messages. All messages are invented for teaching. The test messages use different words, the way real users would surprise you. In the code, <code>TfidfVectorizer</code> turns each message into numbers that count short runs of letters, and <code>LogisticRegression</code> learns which of those numbers point to which label. <code>fit</code> is the training step.</p>
+<pre><code class="lang-python">import re
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+
+# Invented messages for teaching. A real project needs hundreds of real, labelled ones.
+TRAIN = [
+    ("my boiler makes a loud noise", "heating"), ("the radiator in the hall is cold", "heating"),
+    ("no hot water this morning", "heating"), ("how do i set the thermostat", "heating"),
+    ("the heating stops at night", "heating"), ("boiler pressure is too low", "heating"),
+    ("how do i bleed a radiator", "heating"), ("the pilot light went out", "heating"),
+    ("water tank is not warm", "heating"), ("thermostat screen is blank", "heating"),
+    ("why is my bill so high", "billing"), ("when is my payment due", "billing"),
+    ("i was charged twice", "billing"), ("explain the tariff on my invoice", "billing"),
+    ("can i pay by card", "billing"), ("my direct debit failed", "billing"),
+    ("send me last month's invoice", "billing"), ("what is the price per unit", "billing"),
+    ("i want a refund", "billing"), ("change my payment date", "billing"),
+    ("how do i reset my password", "other"), ("change my email address", "other"),
+    ("i am moving house next month", "other"), ("what are your office hours", "other"),
+    ("talk to a human", "other"), ("tell me a joke", "other"),
+    ("do you have a mobile app", "other"), ("where is your office", "other"),
+    ("is the site down", "other"), ("i want to close my account", "other"),
+]
+TEST = [  # different words, to imitate real users
+    ("my flat is freezing", "heating"), ("the shower only runs cold", "heating"),
+    ("strange banging from the pipes", "heating"), ("radiator leaks on the carpet", "heating"),
+    ("thermostat shows an error", "heating"),
+    ("you took money from me again", "billing"), ("this statement looks wrong", "billing"),
+    ("is there a cheaper tariff", "billing"), ("my invoice has the wrong name", "billing"),
+    ("i cannot afford this month", "billing"),
+    ("i forgot my login", "other"), ("can i speak to support", "other"),
+    ("we have a new address", "other"), ("the page does not load", "other"),
+    ("who do i call about a complaint", "other"),
+]
+
+HEATING = re.compile(r"\b(boiler|radiator|hot water|thermostat|heating|pilot|tank)\b")
+BILLING = re.compile(r"\b(bill|payment|charged|tariff|invoice|pay|debit|price|refund)\b")
+
+def rules(text: str) -&gt; str:
+    if HEATING.search(text):
+        return "heating"
+    if BILLING.search(text):
+        return "billing"
+    return "other"
+
+model = make_pipeline(TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 4)), LogisticRegression(max_iter=1000))
+model.fit([t for t, _ in TRAIN], [y for _, y in TRAIN])
+
+def score(predict, data):
+    return sum(predict(t) == y for t, y in data)
+
+for name, predict in [("rules", rules), ("classifier", lambda t: model.predict([t])[0])]:
+    print(f"{name:&lt;11} seen wording: {score(predict, TRAIN)}/{len(TRAIN)}   new wording: {score(predict, TEST)}/{len(TEST)}")
+print("\nrules got these new messages wrong:")
+for t, y in TEST:
+    if rules(t) != y:
+        print(f"  {t!r}: said {rules(t)}, should be {y}")</code></pre>
+<pre><code class="lang-text">rules       seen wording: 30/30   new wording: 9/15
+classifier  seen wording: 30/30   new wording: 9/15
+
+rules got these new messages wrong:
+  'my flat is freezing': said other, should be heating
+  'the shower only runs cold': said other, should be heating
+  'strange banging from the pipes': said other, should be heating
+  'you took money from me again': said other, should be billing
+  'this statement looks wrong': said other, should be billing
+  'i cannot afford this month': said other, should be billing</code></pre>
+<p>This small result carries three lessons.</p>
+<ul>
+<li><b>Both methods score 30 of 30 on the wording they were built from.</b> That number is worthless. Testing on the examples you built from is an easy way to fool yourself. Only the "new wording" column predicts real use. Messages kept aside like this are called a held-out test set. <a href="#evals">Evals: proving it works</a> is built on this idea.</li>
+<li><b>The classifier did not beat the rules.</b> With 30 examples it had too little to learn from. Classic ML is the step people skip to because it sounds more serious, but with this little labelled data it was no better than a list of keywords.</li>
+<li><b>The misses are all new vocabulary.</b> "Freezing", "banging", "statement". A large language model has met such words many times in training, so it usually handles variety better. I did not call one here, so I make no claim about its score. With only 15 test messages, one more or one fewer correct answer changes the result by 7 points, so treat these numbers as a direction, not a measurement.</li>
+</ul>
+<p>Now explore the same decision with money attached. The lab is a model with stated assumptions, not a measurement. Open the assumptions and argue with them.</p>
+<div class="lab" data-lab="map-choose" data-title="Rules, search, classifier or LLM?" data-goal="Pick a task and guess which method has the lowest total cost. Then move one slider until the winner changes, and say why it changed."></div>
+<p>Things to find in the lab:</p>
+<ul>
+<li>With "Flag a reading", rules win at 0% variety: nearly free, instant, and about 1 wrong in 1,000. Now raise the variety to 10%. Rules alone lose at once, because each miss costs $50. The mix takes over: rules for the predictable part, a model for the rest.</li>
+<li>With "Send a message to the right section", move only the cost of a wrong answer. At a few cents the classifier wins, because the LLM's price per call is larger than the harm it prevents. Around 20 cents the top three are close. From about $2 the LLM moves ahead by a small margin, because fewer mistakes are now worth paying for.</li>
+<li>Pick the same task again to reset it, then lower the requests to 100 a day. The LLM alone wins: at low volume, build time is the biggest cost, and the LLM is quick to build and makes the fewest mistakes.</li>
+<li>With "Explain a bill", raise the cost of a wrong answer to $50 or more. The verdict turns red even for the best option. For some problems the lowest total is still too much harm, so no automatic method should decide alone.</li>
+</ul>
+<div class="try"><h3>Try it: place five tasks on the ladder</h3><p>For each task, name the lowest step that could work and one reason. (1) Tell the user their tank temperature is below the normal range. (2) Find the help page about returns. (3) Decide whether a message is about heating, billing or something else, with 50,000 labelled past messages. (4) Rewrite a correct but stiff answer in a warm tone, in the customer's language. (5) Decide whether a home-made wiring change is safe.</p>
+<details><summary>Show one solution</summary>
+<p>(1) Rules: it is a comparison of two numbers. (2) Search: the page exists, show it. (3) Classic ML: one label, lots of data, high volume. (4) LLM: the output is new text in open language, and the facts are already fixed, so a check can compare them. (5) None of the four alone. A wrong answer can hurt someone, so the right first version is a fixed reply that sends the person to a qualified electrician. The companion app uses the same idea: a question about doses or medicines gets fixed text (<code>MEDICAL_TEXT</code> in <code>project/app/safety.py</code>) and never reaches the model.</p>
+</details></div>
+
+<h2>The companion app is a real map</h2>
+<p>This course comes with a small, complete app: a wellness library assistant that answers questions from eight invented notes about sleep, water, walking and similar topics. It lives in <code>project/</code>, it is built with FastAPI (a Python framework for web APIs), and it runs with no API key because a fake provider writes the answers. You will build on it in <a href="#project">Build a complete AI app</a>. Here you only need to read it.</p>
+<figure class="diagram"><svg viewBox="0 0 880 470" role="img" aria-label="Map of the companion app. The browser page static/index.html sends POST /chat to app/main.py, which checks the length and streams events back. app/pipeline.py then runs four steps in order. Step 1, safety.py: is this a crisis or medical question. Step 2, search.py: find up to two notes. Step 3, providers.py: ask the first model, then the backup. Step 4, safety.py: check each sentence. Checked sentences go back to the browser. If step 1 says yes or step 2 finds nothing, the user gets fixed text with no model call. If every model fails or a sentence fails the check, the user gets the closest note, quoted. Each request ends with one log line without the message text.">
+<rect class="d-box" x="300" y="14" width="280" height="44"/><text class="d-mid" x="440" y="42">Browser: static/index.html</text>
+<path class="d-line" marker-end="url(#arrow)" d="M440 58V88"/><text class="d-small" x="452" y="78">POST /chat</text>
+<rect class="d-box" x="20" y="90" width="840" height="56"/><text class="d-title d-mid" x="440" y="114">app/main.py</text><text class="d-small d-mid" x="440" y="134">checks the message length, streams the events back</text>
+<path class="d-line" marker-end="url(#arrow)" d="M117 146V204"/>
+<path class="d-line ok" marker-end="url(#arrow)" d="M762 206V148"/><text class="d-small" x="750" y="182" text-anchor="end">checked sentences</text>
+<text class="d-small" x="130" y="182">app/pipeline.py runs these steps in order</text>
+<rect class="d-box d-info" x="20" y="206" width="195" height="80"/><text class="d-title d-mid" x="117" y="230">1. safety.py</text><text class="d-small d-mid" x="117" y="252">crisis or medical</text><text class="d-small d-mid" x="117" y="271">question?</text>
+<rect class="d-box d-info" x="235" y="206" width="195" height="80"/><text class="d-title d-mid" x="332" y="230">2. search.py</text><text class="d-small d-mid" x="332" y="252">find up to</text><text class="d-small d-mid" x="332" y="271">two notes</text>
+<rect class="d-box d-msg" x="450" y="206" width="195" height="80"/><text class="d-title d-mid" x="547" y="230">3. providers.py</text><text class="d-small d-mid" x="547" y="252">ask the first model,</text><text class="d-small d-mid" x="547" y="271">then the backup</text>
+<rect class="d-box d-info" x="665" y="206" width="195" height="80"/><text class="d-title d-mid" x="762" y="230">4. safety.py</text><text class="d-small d-mid" x="762" y="252">check each</text><text class="d-small d-mid" x="762" y="271">sentence</text>
+<path class="d-line" marker-end="url(#arrow)" d="M215 246H233"/><path class="d-line" marker-end="url(#arrow)" d="M430 246H448"/><path class="d-line" marker-end="url(#arrow)" d="M645 246H663"/>
+<path class="d-line d-dash" marker-end="url(#arrow)" d="M117 286V338"/><text class="d-small" x="127" y="316">yes</text>
+<path class="d-line d-dash" marker-end="url(#arrow)" d="M332 286V338"/><text class="d-small" x="342" y="316">nothing found</text>
+<path class="d-line d-dash" marker-end="url(#arrow)" d="M547 286V338"/><text class="d-small" x="557" y="316">all failed</text>
+<path class="d-line d-dash" marker-end="url(#arrow)" d="M762 286V338"/><text class="d-small" x="772" y="316">check failed</text>
+<rect class="d-box d-ok" x="20" y="340" width="410" height="50"/><text class="d-mid" x="225" y="371">Fixed text, no model call</text>
+<rect class="d-box d-ok" x="450" y="340" width="410" height="50"/><text class="d-mid" x="655" y="371">The closest note, quoted</text>
+<rect class="d-box" x="20" y="412" width="840" height="44"/><text class="d-mid" x="440" y="440">Every request ends with one log line: route, provider, timing. Never the message.</text>
+</svg><figcaption>Dashed arrows are the exits. The text in the green boxes also travels back to the browser, as the <code>final</code> event. The model is one box out of four, and every path ends in an answer that somebody planned.</figcaption></figure>
+<p>Read the route in <code>respond()</code> in <code>project/app/pipeline.py</code>. The whole function fits on one screen, and each stop is a small named function or class in its own file. That is a design choice worth copying. When each stop is a named step, you can test it, time it and replace it. When all of them grow together inside one long function, a change to one can break another without anyone noticing.</p>
+<div class="repo"><h3>In the companion app: what is good, and what is missing</h3>
+<p><b>What is good.</b> The two cheapest steps run first, so a crisis message or an off-topic question costs no model call. Each provider gets 3 seconds to say its first word, inside a 10 second budget for the whole answer, so a silent first provider still leaves time for the backup. If both fail, <code>rules_answer()</code> quotes the best note: less friendly, always available. A sentence with a number that is not in the notes is never shown.</p>
+<p><b>What is missing.</b> The app has no login, no rate limit and no chat history, and its crisis rules are a short word list. Its README lists these limits. A map is useful for this too: it shows what is absent, which is hard to see in code.</p></div>
+<div class="try"><h3>Try it: trace one message through the app</h3><p>Open <code>project/app/pipeline.py</code> and read <code>respond()</code>. For the message "How can I sleep better?", write down which of the eight stops run, in order, with the function that does each one. Which stop runs in a different place from the map above, and what does this app leave out?</p>
+<details><summary>Show one solution</summary>
+<p>Arrive: <code>chat()</code> in <code>main.py</code>, where the <code>ChatIn</code> model rejects an empty message or one over 500 characters. Check input: <code>is_crisis()</code> and <code>asks_medical()</code>. Find facts: <code>index.search()</code> returns the best notes, at most two (here only the sleep note). Build context: <code>build_prompt()</code> puts the notes and the question together. Call model: <code>provider.stream()</code>, called from <code>checked_sentences()</code>. Check answer: <code>checked()</code>, which calls <code>sentence_problem()</code>. Stream: each sentence that passes is sent as a <code>sentence</code> event. Record: <code>log.info()</code> in the <code>finally</code> block, so it runs even when the user leaves early.</p>
+<p>Stops 3 and 4 are swapped, because here the found notes are the context. Stops 5, 6 and 7 overlap: a sentence is checked and sent while the model is still writing the next one. The app leaves out who the user is, their own data and earlier turns. For a small library that is a sensible first version.</p>
+</details></div>
+
+<h2>Every design choice spends from four budgets</h2>
+<p>A product manager asks for "a smarter model, with safety checks, that answers instantly, and costs less". You can improve each one. Improving all four at once is rarely possible, so say what each choice costs, in numbers.</p>
+<table><thead><tr><th>Budget</th><th>How you measure it</th><th>What usually spends it</th></tr></thead><tbody>
+<tr><td>Quality</td><td>Share of answers that are correct and useful, on a fixed test set</td><td>A weak model, missing facts, vague instructions</td></tr>
+<tr><td>Latency</td><td>Seconds until the first words, and until the full answer</td><td>Bigger models, long outputs, extra model calls, checks before sending</td></tr>
+<tr><td>Cost</td><td>Money per 1,000 requests</td><td>Bigger models, long prompts, retries, every added model call</td></tr>
+<tr><td>Risk</td><td>How often something harmful gets through, and how bad it is</td><td>Missing checks, checks that fail silently, storing private text</td></tr>
+</tbody></table>
+<p><b>Latency</b> means waiting time. Models are billed by the <b>token</b>, a piece of text (a short English word is often one token, a long word is several), with one price for tokens you send and a higher one for tokens the model writes. The arithmetic is simple and worth doing before you build.</p>
+<pre><code class="lang-python">def monthly_cost(requests_per_day, tokens_in, tokens_out, usd_in_per_mtok, usd_out_per_mtok):
+    per_call = (tokens_in * usd_in_per_mtok + tokens_out * usd_out_per_mtok) / 1_000_000
+    return per_call, per_call * requests_per_day * 30
+
+# Prices are examples from one provider's public price list, checked December 2026.
+tiers = {"small model": (0.10, 0.50), "mid model": (2.00, 10.00), "large model": (8.00, 40.00)}
+for volume in (1_000, 100_000):
+    print(f"{volume:,} requests a day, 1,000 tokens in and 300 out:")
+    for name, (p_in, p_out) in tiers.items():
+        per_call, month = monthly_cost(volume, 1_000, 300, p_in, p_out)
+        print(f"  {name:&lt;12} ${per_call:.5f} a call   ${month:&gt;10,.2f} a month")</code></pre>
+<pre><code class="lang-text">1,000 requests a day, 1,000 tokens in and 300 out:
+  small model  $0.00025 a call   $      7.50 a month
+  mid model    $0.00500 a call   $    150.00 a month
+  large model  $0.02000 a call   $    600.00 a month
+100,000 requests a day, 1,000 tokens in and 300 out:
+  small model  $0.00025 a call   $    750.00 a month
+  mid model    $0.00500 a call   $ 15,000.00 a month
+  large model  $0.02000 a call   $ 60,000.00 a month</code></pre>
+<p>The three price pairs are Claude Haiku 5.5 (for prompts up to 100,000 tokens), Sonnet 5.6 and Fable 5.2 on <a href="https://platform.claude.com/docs/en/about-claude/pricing">Anthropic's public price list</a> (checked December 2026). Other providers also sell small and large models at very different prices. Prices change often, so keep the formula and look the numbers up again. The lasting point is the ratio: here the large model costs 80 times the small one for the same request. At 1,000 requests a day that is $7.50 against $600 a month. At 100,000 it is $750 against $60,000. A second call of the same size "just to be safe" doubles the bill.</p>
+<div class="lab" data-lab="map-budget" data-title="Spend the four budgets" data-goal="Start with everything off. Try to get wrong answers under 10 in 1,000 with first words under 1.5 seconds. Compare the small model with every step on against the large model alone."></div>
+<p>Two discoveries are worth finding. First, in this model the small model with facts and an answer check shows fewer wrong answers than the large model alone, for far less money. The price is hidden in another bar: some people get a fixed reply instead of an answer. Your own numbers may differ, so measure before you choose.</p>
+<p>The second is the pair "stream" and "check the answer". Streaming alone gives the fastest first words and shows text nothing has checked. Checking alone is safer and makes people wait for the whole answer. The middle path is to send each sentence after it passes the check. A sentence check cannot see a problem that only appears in the whole answer. The companion app works this way, and <a href="#streaming">Streaming answers</a> explains how.</p>
+<div class="note"><p><b>Risk is not like the other three.</b> An average is a fair summary of latency and cost. It hides harm. One reply that tells a person in danger to wait is not balanced by a thousand good replies. So treat risk as a limit you must stay under, and trade the other three inside it.</p></div>
+
+<h2>Choose a first version you can measure</h2>
+<p>The companion app knows eight notes and refuses everything else. That is a narrow scope, chosen on day one. A good first version is small enough to measure and safe enough to be wrong in public.</p>
+<ol>
+<li><b>Write the task in one sentence, with its input and output.</b> "Given a customer's energy bill and a question about one line of it, explain that line in three sentences." If you need the word "and" twice, it is two tasks.</li>
+<li><b>Collect 30 to 50 real examples before writing code.</b> Real questions, with the answer you would accept. This is your first test set. If you cannot agree on the right answers, no model will.</li>
+<li><b>Name the worst wrong answer.</b> Not the average one. Decide now what the user sees when the system is unsure: a fixed reply, a link, a human.</li>
+<li><b>Start on the lowest ladder step and measure it on your examples.</b> Climb only for the cases it gets wrong.</li>
+<li><b>Plan the answer for when the model fails.</b> Quote the source text, show a link, or say plainly that you cannot answer now. Write this path first. When the model fails, the product still works.</li>
+<li><b>Set budgets as numbers.</b> For example: first words within 2 seconds, under $5 per 1,000 messages, zero invented numbers on the test set.</li>
+<li><b>Ship to a few people behind a feature switch, and record enough to learn.</b> A feature switch is a setting that turns a part of the product on or off without new code. Record the kind of reply, the timing and which path was taken. Not the private text.</li>
+</ol>
+<p>This order follows Google's rules 1, 2 and 4: launch without machine learning if you can, set up metrics first, and keep the first model simple. The field report linked above adds a point for LLM work: start with a model behind an API, and do not fine-tune (train a model further on your own examples) until you have proved you need it. <a href="#own-models">Fine-tuning and running your own models</a> covers that moment.</p>
+<div class="try"><h3>Try it: write a one-page plan for a new feature</h3><p>Your team wants "a chat that answers questions about a home's electricity use from its smart meter". Using the seven steps, write: the one-sentence task, five example questions, the worst wrong answer, which ladder step handles which kind of question, where the model sits, and three budget numbers.</p>
+<details><summary>Show one solution</summary>
+<p><b>Task.</b> Given the last 30 days of one home's meter data and a question about it, answer in up to three sentences using only that data.</p>
+<p><b>Examples.</b> "How much power did I use yesterday?" "Is my use going down?" "Why is my bill so high?" "What did I use on Sunday?" "Can I replace the fuse box myself?"</p>
+<p><b>Worst wrong answer.</b> Telling someone that dangerous electrical work is safe to do alone. It gets a fixed reply that sends them to a qualified electrician.</p>
+<p><b>Ladder.</b> Questions 1 and 4 are lookups in the data: rules, no model. Question 2 is arithmetic on a trend: rules compute it, and a model may phrase it. Question 3 asks for a cause: meter totals alone cannot show it, so show the days with the highest use and say that the cause is not in the data. Question 5 is a safety question: fixed reply.</p>
+<p><b>Where the model sits.</b> Only on question 2, turning a trend that code has already computed into a sentence. A check confirms that every number in the text came from the computation. If the model is down, the user sees the two totals side by side.</p>
+<p><b>Budgets.</b> Full answer in under 3 seconds. Under $1 per 1,000 messages. No number in any answer that is not in the data, on a test set of 50 questions.</p>
+</details></div>
+
+<h2>Common mistakes, and when to skip the LLM</h2>
+<ul>
+<li><b>Starting from the model.</b> "We have an LLM, what can it do?" leads to a demo. Start from the task and its worst wrong answer.</li>
+<li><b>Judging by a demo.</b> Five good answers in a meeting say almost nothing about 50,000 messages. Use a fixed test set, written before you tune.</li>
+<li><b>Adding model calls to fix model problems.</b> A second model to check the first can help, and it also adds cost, delay and its own errors. Try plain code first, as stop 6 did.</li>
+<li><b>Checks that fail silently.</b> A safety model that is missing, with nobody told, is worse than no safety model, because you believe it is there. Try "Safety model is missing" in the lab on the home page.</li>
+<li><b>No answer for the bad day.</b> Every model call needs a time limit and a planned reply for when it is slow, down or wrong.</li>
+<li><b>Building the general system first.</b> Many features and an agent before one narrow product works. Scope is the cheapest safety feature you have.</li>
+</ul>
+<h3>When you would not use an LLM</h3>
+<ul>
+<li>The logic fits in a few lines of code: thresholds, date maths, unit conversion.</li>
+<li>The answer must be exactly right every time, such as a price, a tax amount or a legal statement. Let code produce it. A model may explain it, with a check.</li>
+<li>The answer already exists and can be shown as it is: a help page, an order status.</li>
+<li>You need a reply in tens of milliseconds, or you handle millions of requests on a small budget.</li>
+<li>You cannot say how you would know that an answer is wrong. Solve that first.</li>
+<li>A wrong answer could seriously harm a person and no check can catch it. Use fixed, reviewed text and a route to a professional.</li>
+</ul>
+<p>The rest of the course takes the stops one at a time, starting with the first: <a href="#python-async">how a request arrives</a>.</p>

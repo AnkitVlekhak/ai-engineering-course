@@ -1,0 +1,529 @@
+<p>A user of a travel chatbot asks about a refund. The answer on screen ends in the middle of a sentence: "Your refund will arrive in". No error appears in the logs. The provider returned HTTP 200. The model had run out of room, and it said so in a field that nobody read.</p>
+<p>Calling a model takes one HTTP request. Calling it <em>correctly</em> means reading everything that comes back, knowing what it cost, and keeping your product alive when a provider retires a model.</p>
+
+<h2>A model call is one HTTP request that forgets you</h2>
+<p>Providers ship <b>SDKs</b>, their own code libraries for calling their models. Strip those libraries away and a model call is a plain HTTP POST (see <a href="#python-async">Python, HTTP and async</a>). You send JSON with a model name and a list of messages. You get JSON back with the text, the reason the model stopped, and a count of tokens. A <b>token</b> is the small piece of text a model reads and writes, roughly three quarters of an English word (<a href="#llms">How language models work</a> explains why).</p>
+<p>Each message has a <b>role</b>, a label that tells the model who is speaking:</p>
+<table><thead><tr><th>Role</th><th>Who writes it</th><th>What it is for</th></tr></thead><tbody>
+<tr><td><code>system</code> (newer OpenAI models call it <code>developer</code>)</td><td>You, the engineer</td><td>Standing rules: who the assistant is, what it must never do. The model gives these more weight than user text.</td></tr>
+<tr><td><code>user</code></td><td>The person, or your code on their behalf</td><td>The question, plus any data you attach to it.</td></tr>
+<tr><td><code>assistant</code></td><td>The model</td><td>Earlier answers. You send them back so the model can see what it already said.</td></tr>
+<tr><td><code>tool</code></td><td>Your code</td><td>The result of a function the model asked for (Chat Completions uses this role; Anthropic puts the result inside a user message). <a href="#agents">Tools, agents and MCP</a> covers it.</td></tr>
+</tbody></table>
+<p>Here is a complete call. So that you can run it with no account and no key, a small fake provider stands in for the real one. The fake has one useful habit: it tells you exactly what it could see.</p>
+<pre><code class="lang-python">import json
+import httpx
+
+def fake_provider(request: httpx.Request) -&gt; httpx.Response:
+    """Stands in for the provider. It can only see what is inside this one request."""
+    body = json.loads(request.content)
+    seen = body["messages"]
+    text = f"I can see {len(seen)} message(s). The oldest one says: {seen[0]['content']!r}"
+    return httpx.Response(200, json={
+        "id": "chatcmpl-fake-1",
+        "model": body["model"],
+        "choices": [{"index": 0, "finish_reason": "stop",
+                     "message": {"role": "assistant", "content": text}}],
+        "usage": {"prompt_tokens": 9 * len(seen), "completion_tokens": 14},
+    })
+
+client = httpx.Client(transport=httpx.MockTransport(fake_provider), timeout=10.0)
+
+def ask(messages: list[dict]) -&gt; dict:
+    r = client.post(
+        "https://provider.example/v1/chat/completions",
+        headers={"Authorization": "Bearer NOT-A-REAL-KEY"},
+        json={"model": "small-model", "messages": messages, "max_tokens": 200},
+    )
+    r.raise_for_status()
+    return r.json()
+
+history = [{"role": "system", "content": "You are a careful travel assistant."},
+           {"role": "user", "content": "My name is Asha."}]
+first = ask(history)
+print(first["choices"][0]["message"]["content"])
+
+# Turn 2, done wrong: only the new question is sent.
+print(ask([{"role": "user", "content": "What is my name?"}])["choices"][0]["message"]["content"])
+
+# Turn 2, done right: append the answer and the new question, send everything again.
+history.append(first["choices"][0]["message"])
+history.append({"role": "user", "content": "What is my name?"})
+second = ask(history)
+print(second["choices"][0]["message"]["content"])
+print(second["usage"])</code></pre>
+<pre><code class="lang-text">I can see 2 message(s). The oldest one says: 'You are a careful travel assistant.'
+I can see 1 message(s). The oldest one says: 'What is my name?'
+I can see 4 message(s). The oldest one says: 'You are a careful travel assistant.'
+{'prompt_tokens': 36, 'completion_tokens': 14}</code></pre>
+<p>Look at the second line of output. The provider saw one message and nothing else. This is what <b>stateless</b> means: the server keeps nothing between requests. A chat that seems to remember you is an app that sends the whole conversation again on every turn. Real providers behave the same way as this fake unless you turn on a storage feature.</p>
+<figure class="diagram"><svg viewBox="0 0 820 320" role="img" aria-label="Three turns of a chat. Turn 1 sends two messages to the provider. Turn 2 sends four. Turn 3 sends six. Each request contains every earlier message again plus one new user message. The provider keeps nothing between turns.">
+<text x="20" y="28" class="d-title">Every turn sends the whole conversation again</text>
+<text x="20" y="92">Turn 1</text>
+<rect class="d-box d-info" x="100" y="64" width="86" height="44"/><text x="143" y="91" class="d-small d-mid">system</text>
+<rect class="d-box d-msg" x="190" y="64" width="86" height="44"/><text x="233" y="91" class="d-small d-mid">user 1</text>
+<path class="d-line" marker-end="url(#arrow)" d="M276 86 H 686"/>
+<text x="20" y="172">Turn 2</text>
+<rect class="d-box d-info" x="100" y="144" width="86" height="44"/><text x="143" y="171" class="d-small d-mid">system</text>
+<rect class="d-box" x="190" y="144" width="86" height="44"/><text x="233" y="171" class="d-small d-mid">user 1</text>
+<rect class="d-box d-ok" x="280" y="144" width="86" height="44"/><text x="323" y="171" class="d-small d-mid">answer 1</text>
+<rect class="d-box d-msg" x="370" y="144" width="86" height="44"/><text x="413" y="171" class="d-small d-mid">user 2</text>
+<path class="d-line" marker-end="url(#arrow)" d="M456 166 H 686"/>
+<text x="20" y="252">Turn 3</text>
+<rect class="d-box d-info" x="100" y="224" width="86" height="44"/><text x="143" y="251" class="d-small d-mid">system</text>
+<rect class="d-box" x="190" y="224" width="86" height="44"/><text x="233" y="251" class="d-small d-mid">user 1</text>
+<rect class="d-box d-ok" x="280" y="224" width="86" height="44"/><text x="323" y="251" class="d-small d-mid">answer 1</text>
+<rect class="d-box" x="370" y="224" width="86" height="44"/><text x="413" y="251" class="d-small d-mid">user 2</text>
+<rect class="d-box d-ok" x="460" y="224" width="86" height="44"/><text x="503" y="251" class="d-small d-mid">answer 2</text>
+<rect class="d-box d-msg" x="550" y="224" width="86" height="44"/><text x="593" y="251" class="d-small d-mid">user 3</text>
+<path class="d-line" marker-end="url(#arrow)" d="M636 246 H 686"/>
+<rect class="d-box" x="690" y="56" width="112" height="220"/>
+<text x="746" y="158" class="d-mid d-title">Provider</text>
+<text x="746" y="180" class="d-small d-mid">keeps nothing</text>
+<text x="100" y="302" class="d-small">Yellow is the only new message. Everything else is sent, and paid for, again.</text>
+</svg><figcaption>The request grows on every turn. You pay for the input tokens of the whole history each time, and one day the history no longer fits. <a href="#context">Prompts and context</a> shows how to trim it.</figcaption></figure>
+<p>Statelessness has three consequences. Your app owns the memory, so your app decides what to keep and what to forget. Cost grows with the length of the conversation, not only with the latest question. And any request can go to any provider, because nothing ties turn 5 to the server that answered turn 4. That is what makes fallbacks possible.</p>
+
+<h2>Three dialects, one idea</h2>
+<p>You will read documentation for three request formats. They carry the same idea with different field names, and mixing them up is a common source of quiet bugs.</p>
+<table><thead><tr><th></th><th>OpenAI Chat Completions</th><th>OpenAI Responses</th><th>Anthropic Messages</th></tr></thead><tbody>
+<tr><td>Path</td><td><code>/v1/chat/completions</code></td><td><code>/v1/responses</code></td><td><code>/v1/messages</code></td></tr>
+<tr><td>Rules go in</td><td>a <code>system</code> or <code>developer</code> message</td><td><code>instructions</code>, or a <code>developer</code> item in <code>input</code></td><td>the top-level <code>system</code> field</td></tr>
+<tr><td>Conversation goes in</td><td><code>messages</code></td><td><code>input</code> (text or a list of items)</td><td><code>messages</code></td></tr>
+<tr><td>Text comes back in</td><td><code>choices[0].message.content</code></td><td><code>output</code>, a list of typed items; the SDK joins the text as <code>output_text</code></td><td><code>content</code>, a list of typed blocks</td></tr>
+<tr><td>Why it stopped</td><td><code>finish_reason</code></td><td><code>status</code> and <code>incomplete_details</code></td><td><code>stop_reason</code></td></tr>
+<tr><td>Output limit</td><td><code>max_completion_tokens</code> (<code>max_tokens</code> is deprecated)</td><td><code>max_output_tokens</code></td><td><code>max_tokens</code> (required)</td></tr>
+<tr><td>Token counts</td><td><code>prompt_tokens</code>, <code>completion_tokens</code></td><td><code>input_tokens</code>, <code>output_tokens</code></td><td><code>input_tokens</code>, <code>output_tokens</code></td></tr>
+<tr><td>Memory</td><td>none</td><td>stored by default; can chain with <code>previous_response_id</code></td><td>none by default</td></tr>
+</tbody></table>
+<p>Sources, all checked December 2026: OpenAI's <a href="https://developers.openai.com/api/docs/guides/migrate-to-responses">migration guide</a> and <a href="https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create">Chat Completions reference</a>, and Anthropic's <a href="https://platform.claude.com/docs/en/build-with-claude/working-with-messages">Messages guide</a>.</p>
+<p><b>Chat Completions</b> is the oldest of the three and the one the companion app speaks (<code>project/app/providers.py</code>). OpenAI still supports it, but its guide says Responses is recommended for all new projects. <b>Responses</b> returns a list of typed items (a message, a tool call, reasoning) instead of one message, which suits models that do several things in one turn. <b>Anthropic Messages</b> puts the rules in their own <code>system</code> field and returns a list of content blocks.</p>
+<p>The two snippets below need an API key and a paid account, so they were not run for this chapter. Model names change every few months. Take one from the provider's model page instead of copying these.</p>
+<pre><code class="lang-python">from openai import OpenAI
+
+client = OpenAI()                        # reads OPENAI_API_KEY from the environment
+response = client.responses.create(
+    model="gpt-6.3-astra",               # from OpenAI's docs, December 2026
+    instructions="You are a careful travel assistant.",
+    input="What does a flexible ticket include?",
+    max_output_tokens=300,
+    store=False,                         # do not keep this private question
+)
+if response.status != "completed":
+    raise RuntimeError(f"not finished: {response.incomplete_details}")
+print(response.output_text)              # empty if the model refused</code></pre>
+<pre><code class="lang-python">import anthropic
+
+client = anthropic.Anthropic()           # reads ANTHROPIC_API_KEY from the environment
+message = client.messages.create(
+    model="claude-opus-5-6",             # from Anthropic's docs, December 2026
+    max_tokens=1024,
+    system="You are a careful travel assistant.",
+    messages=[{"role": "user", "content": "What does a flexible ticket include?"}],
+)
+if message.stop_reason != "end_turn":
+    raise RuntimeError(f"not finished: {message.stop_reason}")
+print("".join(block.text for block in message.content if block.type == "text"))</code></pre>
+<div class="warn"><p><b>Responses stores your data unless you say no.</b> OpenAI's guide says responses are stored by default, and that chaining with <code>previous_response_id</code> still bills the earlier input tokens. For private questions, pass <code>store=False</code> and keep the history yourself. <a href="#privacy">Privacy and security</a> goes deeper.</p></div>
+
+<h3>Why so many providers speak Chat Completions</h3>
+<p>Chat Completions became a common language. Other companies copied its shape so that existing code could switch by changing one line: the <b>base URL</b>, the address the client sends requests to.</p>
+<table><thead><tr><th>Provider</th><th>Base URL</th><th>What to know</th></tr></thead><tbody>
+<tr><td><a href="https://console.groq.com/docs/openai">Groq</a></td><td><code>https://api.groq.com/openai/v1</code></td><td>Very fast open models. "Mostly compatible": fields such as <code>logprobs</code> and <code>logit_bias</code> return a 400.</td></tr>
+<tr><td><a href="https://openrouter.ai/docs/quickstart">OpenRouter</a></td><td><code>https://openrouter.ai/api/v1</code></td><td>A gateway: one key, hundreds of models named <code>vendor/model</code>, with routing and fallbacks done for you. One more company sees your prompts.</td></tr>
+<tr><td><a href="https://docs.ollama.com/api/openai-compatibility">Ollama</a></td><td><code>http://localhost:11434/v1/</code></td><td>Models on your own machine. The client needs some key, but Ollama ignores it. No <code>tool_choice</code>, no <code>logprobs</code>.</td></tr>
+</tbody></table>
+<p>This snippet runs the real OpenAI SDK against a fake server, so nothing touches a network. To talk to a local Ollama, remove the <code>http_client</code> argument and use a model name you have installed.</p>
+<pre><code class="lang-python">import httpx
+from openai import OpenAI
+
+def fake(request: httpx.Request) -&gt; httpx.Response:
+    return httpx.Response(200, json={
+        "id": "x", "object": "chat.completion", "created": 0, "model": "some-local-model",
+        "choices": [{"index": 0, "finish_reason": "length",
+                     "message": {"role": "assistant", "content": "A flexible ticket lets you"}}],
+        "usage": {"prompt_tokens": 21, "completion_tokens": 5, "total_tokens": 26}})
+
+client = OpenAI(base_url="http://localhost:11434/v1", api_key="ollama",
+                http_client=httpx.Client(transport=httpx.MockTransport(fake)))
+r = client.chat.completions.create(model="some-local-model", max_tokens=5,
+        messages=[{"role": "system", "content": "Answer in one short sentence."},
+                  {"role": "user", "content": "What is a flexible ticket?"}])
+choice = r.choices[0]
+print(repr(choice.message.content), "| finish_reason:", choice.finish_reason,
+      "| tokens:", r.usage.prompt_tokens, "+", r.usage.completion_tokens)</code></pre>
+<pre><code class="lang-text">'A flexible ticket lets you' | finish_reason: length | tokens: 21 + 5</code></pre>
+<div class="note"><p><b>"Compatible" means the envelope, not the behaviour.</b> The JSON has the same shape. The model behind it is different, so the same prompt gives different answers, different refusals and a different token count. Parameters do not always travel either: Anthropic's API version of 21 October 2026 <a href="https://platform.claude.com/docs/en/build-with-claude/working-with-messages">rejects <code>temperature</code></a>, and some OpenAI reasoning models reject <code>max_tokens</code>. Switching providers is one line of code and one full run of your <a href="#evals">evals</a>.</p></div>
+
+<h2>Check why it stopped before you read what it said</h2>
+<p>Look again at the output above. The text is <code>'A flexible ticket lets you'</code> and the status code was 200. Nothing raised. The only sign of trouble is <code>finish_reason: length</code>. That field is the provider telling you why generation ended.</p>
+<figure class="diagram"><svg viewBox="0 0 840 300" role="img" aria-label="A reply that arrived with HTTP 200 branches four ways by stop reason. Finished, shown as stop or end_turn: parse and validate. Hit the token limit, shown as length or max_tokens: do not parse, raise the limit. Declined, shown as refusal or content_filter: show fixed safe text and do not loop. Wants a tool, shown as tool_calls or tool_use: run the tool and call again.">
+<rect class="d-box d-msg" x="16" y="118" width="190" height="64"/>
+<text x="111" y="146" class="d-mid d-title">Reply arrives</text><text x="111" y="168" class="d-small d-mid">HTTP 200 is not "done"</text>
+<path class="d-line" marker-end="url(#arrow)" d="M206 150 C240 150 236 45 268 45"/>
+<path class="d-line" marker-end="url(#arrow)" d="M206 150 C240 150 236 115 268 115"/>
+<path class="d-line" marker-end="url(#arrow)" d="M206 150 C240 150 236 185 268 185"/>
+<path class="d-line" marker-end="url(#arrow)" d="M206 150 C240 150 236 255 268 255"/>
+<rect class="d-box d-ok" x="270" y="18" width="250" height="54"/><text x="286" y="41" class="d-title">Finished</text><text x="286" y="61" class="d-small">stop, end_turn</text>
+<rect class="d-box d-bad" x="270" y="88" width="250" height="54"/><text x="286" y="111" class="d-title">Hit the token limit</text><text x="286" y="131" class="d-small">length, max_tokens</text>
+<rect class="d-box d-bad" x="270" y="158" width="250" height="54"/><text x="286" y="181" class="d-title">Declined</text><text x="286" y="201" class="d-small">refusal, content_filter</text>
+<rect class="d-box d-info" x="270" y="228" width="250" height="54"/><text x="286" y="251" class="d-title">Wants a tool</text><text x="286" y="271" class="d-small">tool_calls, tool_use</text>
+<path class="d-line ok" marker-end="url(#arrow)" d="M520 45 H 566"/><path class="d-line bad" marker-end="url(#arrow)" d="M520 115 H 566"/>
+<path class="d-line bad" marker-end="url(#arrow)" d="M520 185 H 566"/><path class="d-line" marker-end="url(#arrow)" d="M520 255 H 566"/>
+<rect class="d-box" x="570" y="18" width="254" height="54"/><text x="586" y="50">Parse it, then validate it</text>
+<rect class="d-box" x="570" y="88" width="254" height="54"/><text x="586" y="111">Do not parse. Raise the</text><text x="586" y="131">limit, or say it is cut off</text>
+<rect class="d-box" x="570" y="158" width="254" height="54"/><text x="586" y="181">Show fixed safe text.</text><text x="586" y="201">Do not ask again in a loop</text>
+<rect class="d-box" x="570" y="228" width="254" height="54"/><text x="586" y="251">Run the tool, send the</text><text x="586" y="271">result, call again</text>
+</svg><figcaption>Branch on the stop reason first. Only one of the four branches leads to "read the text and use it".</figcaption></figure>
+<table><thead><tr><th>What happened</th><th>Chat Completions</th><th>Responses</th><th>Anthropic</th><th>What your code does</th></tr></thead><tbody>
+<tr><td>Finished</td><td><code>stop</code></td><td><code>status: completed</code></td><td><code>end_turn</code>, <code>stop_sequence</code></td><td>Use the text.</td></tr>
+<tr><td>Ran out of room</td><td><code>length</code></td><td><code>status: incomplete</code>, reason <code>max_output_tokens</code></td><td><code>max_tokens</code>, <code>model_context_window_exceeded</code></td><td>Never treat as complete. Retry with a higher limit, or tell the user it was cut.</td></tr>
+<tr><td>Declined</td><td><code>message.refusal</code> is set, or <code>content_filter</code></td><td>a content item of type <code>refusal</code></td><td><code>refusal</code></td><td>Show your own safe text. Do not retry the same request.</td></tr>
+<tr><td>Wants a tool</td><td><code>tool_calls</code></td><td>an item of type <code>function_call</code></td><td><code>tool_use</code></td><td>Run it and continue.</td></tr>
+</tbody></table>
+<p>Source for Anthropic's values: <a href="https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons">Handling stop reasons</a>, checked December 2026. That page lists more values than this table, including <code>schema_enforcement_failed</code>, which newer models send in the rare case that a reply does not match your schema. New values keep appearing. Code that says "anything that is not an error is a success" will accept them all.</p>
+<p>Three more things hide behind a 200. A <b>refusal</b> is the model declining to answer; it arrives as a normal response, and you may be billed for it. An <b>empty reply</b> is possible: the model stops at once with no text. And with a <b>reasoning model</b>, one that thinks privately before it answers, the thinking tokens count against the output limit. A low limit can be used up by thinking alone, leaving empty text and a <code>length</code> stop.</p>
+<div class="repo"><h3>In the companion app: a stream that must say it finished</h3>
+<p>Open <code>OpenAICompatible.stream()</code> in <code>project/app/providers.py</code>. The answer arrives as a stream, in small pieces called chunks, so the stop reason comes near the end. The code raises <code>ProviderError</code> for any <code>finish_reason</code> other than <code>stop</code>. It also remembers whether it saw the closing <code>[DONE]</code> line, and raises <code>stream_ended_early</code> if the connection closed without it. A stream that simply goes quiet is not a finished answer.</p>
+<p>One thing to know: by then, some sentences may already be on the user's screen. The pipeline handles that by sending a <code>final</code> event that replaces them. <a href="#streaming">Streaming answers</a> explains the pattern.</p></div>
+<div class="try"><h3>Try it: make truncation loud</h3>
+<p>Write <code>answer_text(data)</code> for a Chat Completions response dict. It returns the text only when the model finished. It raises <code>Truncated</code> for a cut answer, <code>Declined</code> for a refusal or a filtered reply, and a plain error for anything else, including empty text. Test it with four hand-made dicts. No network needed.</p>
+<details><summary>Show one solution</summary>
+<pre><code class="lang-python">class Truncated(RuntimeError): ...
+class Declined(RuntimeError): ...
+
+def answer_text(data: dict) -&gt; str:
+    choice = data["choices"][0]
+    reason = choice.get("finish_reason")
+    message = choice["message"]
+    text = (message.get("content") or "").strip()
+    if message.get("refusal") or reason == "content_filter":
+        raise Declined(str(reason))
+    if reason == "length":
+        raise Truncated(f"cut off after {len(text)} characters")
+    if reason != "stop" or not text:
+        raise RuntimeError(f"unexpected finish_reason {reason!r}")
+    return text</code></pre>
+<p>The last check is the important habit: an unknown reason is a failure until you decide otherwise. This solution was run with pytest against a finished, a cut, a refused and an empty reply.</p></details></div>
+
+<h2>Structured output: ask for a shape, then check it anyway</h2>
+<p>Often the reader of the model's answer is not a person. It is your code, which wants a number, a category or a list. If you ask for JSON in the prompt and hope, you get JSON most of the time. "Most of the time" at 20,000 calls a day is a queue of failures.</p>
+<p>There are three levels of help.</p>
+<table><thead><tr><th>Level</th><th>What you send</th><th>What is promised</th></tr></thead><tbody>
+<tr><td>Prompt only</td><td>"Reply with JSON"</td><td>Nothing. You may get prose, a code fence (the ``` marks around a block of code), or half an object.</td></tr>
+<tr><td>JSON mode</td><td><code>{"type": "json_object"}</code></td><td>Valid JSON, if the reply finishes. Not your fields, not your types.</td></tr>
+<tr><td>Structured outputs</td><td>a <b>JSON schema</b>: a JSON document that describes the allowed fields and types</td><td>JSON that follows the schema, because the provider only lets the model pick tokens the schema allows.</td></tr>
+</tbody></table>
+<p>You rarely write a schema by hand. In Python you describe the shape as a <b>Pydantic</b> model, a class whose fields have types. Pydantic can print the schema to send, and can check a reply against it.</p>
+<pre><code class="lang-python">from typing import Literal
+from pydantic import BaseModel, Field, ValidationError
+
+class Item(BaseModel):
+    name: str
+    price: float = Field(gt=0)
+    currency: str
+    tax: Literal["standard", "reduced", "zero"]
+
+replies = {
+    "good":      '{"name": "Desk lamp", "price": 13.25, "currency": "EUR", "tax": "standard"}',
+    "fenced":    '```json\n{"name": "Desk lamp", "price": 13.25, "currency": "EUR", "tax": "standard"}\n```',
+    "truncated": '{"name": "Desk lamp", "price": 13.25, "cur',
+    "wrong":     '{"name": "Desk lamp", "price": "13.25 EUR", "tax": "normal"}',
+}
+for label, text in replies.items():
+    try:
+        print(f"{label:10}", "OK ", Item.model_validate_json(text))
+    except ValidationError as e:
+        for err in e.errors():
+            print(f"{label:10}", "BAD", ".".join(map(str, err["loc"])) or "(whole reply)", "-&gt;", err["msg"])</code></pre>
+<pre><code class="lang-text">good       OK  name='Desk lamp' price=13.25 currency='EUR' tax='standard'
+fenced     BAD (whole reply) -&gt; Invalid JSON: expected value at line 1 column 1
+truncated  BAD (whole reply) -&gt; Invalid JSON: EOF while parsing a string at line 1 column 42
+wrong      BAD price -&gt; Input should be a valid number, unable to parse string as a number
+wrong      BAD currency -&gt; Field required
+wrong      BAD tax -&gt; Input should be 'standard', 'reduced' or 'zero'</code></pre>
+<p>Read the last three lines. JSON mode would have accepted the "wrong" reply, because it is valid JSON. Only validation against your own types catches a number that arrived as text, a missing field and a made-up tax class. Those error messages are also exactly what you send back to the model if you allow one retry.</p>
+<p>With structured outputs, the SDKs take the Pydantic class directly. This needs a key and was not run here (<code>MODEL</code> is a model name you choose, and <code>Truncated</code> is the exception from the exercise above); it follows OpenAI's <a href="https://developers.openai.com/api/docs/guides/structured-outputs">structured outputs guide</a> (checked December 2026). Anthropic's SDK has the same idea as <code>client.messages.parse(..., output_format=Item)</code>, with the result in <code>parsed_output</code> (<a href="https://platform.claude.com/docs/en/build-with-claude/structured-outputs">docs</a>).</p>
+<pre><code class="lang-python">response = client.responses.parse(
+    model=MODEL,
+    input=[{"role": "system", "content": "Copy the item from the invoice line. Do not interpret it."},
+           {"role": "user", "content": "Desk lamp 13.25 EUR, standard tax"}],
+    text_format=Item,
+)
+if response.status == "incomplete":
+    raise Truncated(response.incomplete_details.reason)
+item = response.output_parsed            # an Item, or None if the model refused</code></pre>
+<p>Schemas for this feature have rules. In OpenAI's version every field must be listed as required, objects must set <code>additionalProperties</code> to false, and an optional value is written as "this type or null". Limits on values differ by provider. OpenAI enforces number limits such as <code>gt=0</code> and returns an error for a schema it does not support. Anthropic's API <a href="https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules">rejects number limits and accepts string lengths without enforcing them</a>. Validating with Pydantic yourself gives you the same check everywhere.</p>
+<p>Even a perfect schema leaves four ways to fail:</p>
+<ul>
+<li><b>Cut off.</b> The token limit arrives in the middle of the object.</li>
+<li><b>Declined.</b> A refusal does not follow your schema. It comes in its own field or stop reason.</li>
+<li><b>Right shape, wrong facts.</b> The schema says "a positive number". It cannot say "the number that is on the invoice". 1325 passes as easily as 13.25.</li>
+<li><b>Different provider, weaker promise.</b> Your fallback may only support JSON mode. The promise you tested against is not the promise you have at 3 a.m.</li>
+</ul>
+<p>The lab gives you six replies to the same request. The checks are real code running on the text you see.</p>
+<div class="lab" data-lab="model-apis-broken" data-title="Diagnose six broken replies" data-goal="For each reply, pick the cause and a repair, then apply it. In case 2, try closing the brackets and read which check notices. Find the case where every shape check is green and the answer is still wrong."></div>
+<p>The order that works is always the same: stop reason, then JSON, then schema, then facts. Each step is cheaper than the next, and each catches what the one before cannot. The companion app does the last step for plain text: <code>sentence_problem()</code> in <code>project/app/safety.py</code> rejects a sentence with a number that is not in the notes. <a href="#safety">Guardrails and safety</a> goes further.</p>
+<div class="note"><p><b>Do not repair by guessing.</b> When a field holds a value your code does not know, it is tempting to replace it with the most common one, such as "standard" for the tax class above. Then bad data looks like good data and no later check can find it. Keep unknown as unknown, reject the reply, or show the row to a person.</p></div>
+
+<h2>Tokens are the bill and the clock</h2>
+<p>Providers charge per token, with separate prices for input and output, quoted in US dollars per one million tokens. Output usually costs several times more than input. Speed follows the same split: the model reads input quickly and writes output one token at a time, so a long answer is a slow answer.</p>
+<pre><code class="lang-python">def cost_usd(input_tokens: int, output_tokens: int, *, in_price: float, out_price: float,
+             cached_tokens: int = 0, cached_price: float | None = None) -&gt; float:
+    """Prices are US dollars per one million tokens, the unit every price page uses."""
+    cached_price = in_price if cached_price is None else cached_price
+    fresh = input_tokens - cached_tokens
+    return (fresh * in_price + cached_tokens * cached_price + output_tokens * out_price) / 1_000_000
+
+# One answer: 1,800 tokens in (rules, documents, question), 300 tokens out.
+one = cost_usd(1800, 300, in_price=2.00, out_price=10.00)
+print(f"one answer   ${one:.6f}")
+print(f"per month    ${one * 20_000 * 30:,.2f}   (20,000 answers a day)")
+cached = cost_usd(1800, 300, in_price=2.00, out_price=10.00, cached_tokens=1500, cached_price=0.10)
+print(f"with caching ${cached * 20_000 * 30:,.2f}   (1,500 of the input tokens are a cache hit)")</code></pre>
+<pre><code class="lang-text">one answer   $0.006600
+per month    $3,960.00   (20,000 answers a day)
+with caching $2,250.00   (1,500 of the input tokens are a cache hit)</code></pre>
+<p>The prices in that example are the ones for Claude Sonnet 5.6, a mid-size model, on <a href="https://platform.claude.com/docs/en/about-claude/pricing">Anthropic's price page</a>, checked December 2026. <a href="https://developers.openai.com/api/docs/pricing">OpenAI's price page</a> uses the same unit. A single answer costs less than a cent. The monthly number is the one to watch, and it moves with three things you control: how much context you send, how long the answers are, and how many turns a conversation has.</p>
+<p>Where do token counts come from? After a call, from the <code>usage</code> object in the response. That is the truth, and you should log it for every call. Before a call you can only estimate. For OpenAI models the <code>tiktoken</code> library runs the tokenizer on your machine:</p>
+<pre><code class="lang-python">import tiktoken
+enc = tiktoken.get_encoding("o200k_base")
+for text in ["What does a flexible ticket include?", "फ्लेक्सिबल टिकट में क्या शामिल है?"]:
+    print(len(text), "characters -&gt;", len(enc.encode(text)), "tokens")</code></pre>
+<pre><code class="lang-text">36 characters -&gt; 7 tokens
+34 characters -&gt; 12 tokens</code></pre>
+<p>The same question in Hindi takes about 1.7 times the tokens. If your users write in Indian languages, a budget planned in English is too small. Each provider also has its own tokenizer, so a tiktoken count is wrong for other providers. Anthropic offers a free <a href="https://platform.claude.com/docs/en/build-with-claude/token-counting">token counting endpoint</a> and says its result is an estimate. A guess such as characters divided by 4 is fine for a progress number and wrong for a bill.</p>
+<div class="lab" data-lab="model-apis-cost" data-title="What a conversation really costs" data-goal="Move the number of turns from 1 to 20 and watch the last answer cost more than the first. Then find which single slider cuts the wait the most. Type your own prices at any time."></div>
+
+<h3>Two discounts worth knowing</h3>
+<p><b>Prompt caching</b> lets the provider reuse its work on the start of a prompt it has seen before. The first token arrives sooner, and cached input tokens cost less: half price on some older models, a tenth or less on most current ones. OpenAI applies it automatically (<a href="https://developers.openai.com/api/docs/guides/prompt-caching">guide</a>). Anthropic asks you to turn it on with a <code>cache_control</code> field (<a href="https://platform.claude.com/docs/en/build-with-claude/prompt-caching">guide</a>). Storing the prefix can cost extra: Anthropic, and OpenAI from GPT-5.6 on, charge 1.25 times the input price for tokens they write to a short-lived cache. So a prefix that is never reused costs more with caching than without. Both checked December 2026.</p>
+<p>The rule that decides whether you get the discount is the same everywhere: the cache matches a <b>prefix</b>, the exact start of the request. Change one byte early in the prompt and everything after it is new.</p>
+<figure class="diagram"><svg viewBox="0 0 830 290" role="img" aria-label="Three requests, each drawn as a bar of four parts: rules and tools, the user's documents, chat so far, new message. Request 1 pays full price for all parts and fills the cache. Request 2 starts with the same three parts, which are read from the cache, and ends with a different message, which pays full price. In the third request a clock time was put at the top of the rules, so the first part changed and all four parts miss the cache.">
+<text x="16" y="26" class="d-title">The cache matches from the first byte and stops at the first change</text>
+<text x="16" y="78">Request 1</text>
+<rect class="d-box" x="150" y="46" width="180" height="56"/><text x="240" y="69" class="d-mid">Rules and tools</text><text x="240" y="90" class="d-small d-mid">full price</text>
+<rect class="d-box" x="330" y="46" width="180" height="56"/><text x="420" y="69" class="d-mid">User's documents</text><text x="420" y="90" class="d-small d-mid">full price</text>
+<rect class="d-box" x="510" y="46" width="150" height="56"/><text x="585" y="69" class="d-mid">Chat so far</text><text x="585" y="90" class="d-small d-mid">full price</text>
+<rect class="d-box d-msg" x="660" y="46" width="154" height="56"/><text x="737" y="69" class="d-mid">New message</text><text x="737" y="90" class="d-small d-mid">full price</text>
+<text x="16" y="158">Request 2</text>
+<rect class="d-box d-ok" x="150" y="126" width="180" height="56"/><text x="240" y="149" class="d-mid">Rules and tools</text><text x="240" y="170" class="d-small d-mid">cache hit</text>
+<rect class="d-box d-ok" x="330" y="126" width="180" height="56"/><text x="420" y="149" class="d-mid">User's documents</text><text x="420" y="170" class="d-small d-mid">cache hit</text>
+<rect class="d-box d-ok" x="510" y="126" width="150" height="56"/><text x="585" y="149" class="d-mid">Chat so far</text><text x="585" y="170" class="d-small d-mid">cache hit</text>
+<rect class="d-box d-msg" x="660" y="126" width="154" height="56"/><text x="737" y="149" class="d-mid">Other message</text><text x="737" y="170" class="d-small d-mid">full price</text>
+<text x="16" y="230">Clock in</text><text x="16" y="250">the rules</text>
+<rect class="d-box d-bad" x="150" y="206" width="180" height="56"/><text x="240" y="229" class="d-mid">Rules + time now</text><text x="240" y="250" class="d-small d-mid">changed: miss</text>
+<rect class="d-box d-bad" x="330" y="206" width="180" height="56"/><text x="420" y="229" class="d-mid">User's documents</text><text x="420" y="250" class="d-small d-mid">miss</text>
+<rect class="d-box d-bad" x="510" y="206" width="150" height="56"/><text x="585" y="229" class="d-mid">Chat so far</text><text x="585" y="250" class="d-small d-mid">miss</text>
+<rect class="d-box d-bad" x="660" y="206" width="154" height="56"/><text x="737" y="229" class="d-mid">New message</text><text x="737" y="250" class="d-small d-mid">miss</text>
+</svg><figcaption>Put what never changes first and what changes every time last. One timestamp, request ID or reshuffled list near the top throws away the whole discount, and no error tells you. The cached token count in <code>usage</code> does. "Full price" leaves out the write charge that some models add.</figcaption></figure>
+<p>Caching has a minimum size, from 512 to 4,096 tokens depending on the model (1,024 on recent OpenAI models), so short prompts get nothing. It also never reduces output cost.</p>
+<p>The <b>Batch API</b> is for work nobody is waiting for. You upload many requests, each with your own <code>custom_id</code>, and collect results later at half price. OpenAI gives each batch a 24 hour window, and requests that have not finished by then expire (<a href="https://developers.openai.com/api/docs/guides/batch">guide</a>); Anthropic has the same 24 hour limit and says most batches finish within an hour (<a href="https://platform.claude.com/docs/en/build-with-claude/batch-processing">guide</a>). Results can come back in any order, so match them by <code>custom_id</code>, never by position. Use batch for nightly eval runs, summaries and backfills (one-off jobs that fill in old records). Never for a chat window.</p>
+<div class="try"><h3>Try it: price a longer prompt</h3>
+<p>A new feature attaches a full contract to every answer, so input grows from 1,800 to 4,800 tokens. Answers stay at 300 tokens, volume stays at 20,000 a day, and prices stay at $2 in and $10 out per million, with no caching. What is the new monthly cost? Which is the larger part now, input or output?</p>
+<details><summary>Show one solution</summary>
+<p>One answer costs (4,800 × 2 + 300 × 10) / 1,000,000 = $0.0126. Per month: 0.0126 × 20,000 × 30 = <b>$7,560</b>, almost double the earlier $3,960. Input is now $0.0096 of each $0.0126, which is about 76%. So the levers are on the input side: send only the parts of the contract that the question needs (<a href="#rag">RAG and hybrid search</a>), and put the contract before the question so that follow-up turns can hit the cache.</p></details></div>
+
+<h2>A failed call tells you whether to try again</h2>
+<p>When a call fails, the status code answers one question first: could the same request work if you sent it again?</p>
+<table><thead><tr><th>Status</th><th>Meaning</th><th>Send it again?</th></tr></thead><tbody>
+<tr><td>400, 404, 413, 422</td><td>Your request is wrong: bad field, unknown or retired model, body too large.</td><td>No. It will fail the same way. Fix the code.</td></tr>
+<tr><td>401, 402, 403</td><td>Key is wrong, revoked or not allowed to do this, or there is a billing problem.</td><td>No. Alert a human.</td></tr>
+<tr><td>429</td><td>Too many requests, or the account's spending limit is reached.</td><td>Rate limit: yes, after waiting. Spending limit: no.</td></tr>
+<tr><td>500, 503, 504, 529</td><td>The provider is broken or overloaded.</td><td>Yes, a little later, or on another provider.</td></tr>
+<tr><td>Timeout, dropped connection</td><td>You do not know what happened. The call may have run and been billed.</td><td>Usually yes, within your time budget.</td></tr>
+</tbody></table>
+<p>Sources, checked December 2026: <a href="https://developers.openai.com/api/docs/guides/error-codes">OpenAI error codes</a> and <a href="https://platform.claude.com/docs/en/api/errors">Anthropic errors</a>. Note the two kinds of 429. One clears in seconds. The other lasts until someone adds credit or raises the limit, and retrying it only adds load. The error body says which one you have: OpenAI puts a code such as <code>credit_balance_exhausted</code> or <code>project_spend_limit_exceeded</code> there. Anthropic even uses a 400 when you reach a spending limit that you set yourself.</p>
+<p>How long to wait, how many times, and when to switch provider belong to <a href="#reliability">Timeouts, retries and fallbacks</a>. For this chapter, hold on to two rules. Sort every failure into "retry can help" or "retry cannot help" at the place where you make the call. And OpenAI and Anthropic send a request ID with each response: log it, because it is the first thing provider support will ask for.</p>
+<p>A third rule is about what you show. Provider error bodies can name your organisation, your model and your limits. A user can do nothing with them, and an attacker can learn from them. Send the user one calm sentence of your own. The companion app keeps only the status code, as in <code>http_429</code>, and leaves the body out of both the logs and the reply.</p>
+
+<h2>Put one adapter between your app and every provider</h2>
+<p>You now have a list of things that must be right on every call: the dialect, the stop reason, the token counts, the error sorting. If each feature talks to providers directly, each one must get all of it right. Five features mean five places to fix when a provider changes something.</p>
+<p>The fix is an <b>adapter</b>: one small layer with one function that the app calls, and one class per dialect behind it. The app gets back one shape, whoever answered.</p>
+<figure class="diagram"><svg viewBox="0 0 840 300" role="img" aria-label="Your app code calls one adapter function, complete. The adapter returns a Completion with text, stop, tokens and provider. Behind the adapter are four interchangeable providers: OpenAI or Anthropic, Groq or OpenRouter, Ollama on your laptop, and a FakeProvider used in tests.">
+<rect class="d-box" x="16" y="110" width="170" height="80"/><text x="101" y="146" class="d-mid d-title">Your app code</text><text x="101" y="168" class="d-small d-mid">knows no provider</text>
+<path class="d-line" marker-end="url(#arrow)" d="M186 150 H 246"/>
+<rect class="d-box d-msg" x="250" y="84" width="230" height="132"/>
+<text x="365" y="112" class="d-mid d-title">Adapter: complete()</text>
+<text x="266" y="140" class="d-small">returns one shape:</text>
+<text x="266" y="160" class="d-small">text, stop, tokens,</text>
+<text x="266" y="180" class="d-small">provider, model</text>
+<text x="266" y="200" class="d-small">raises: can retry or not</text>
+<path class="d-line" marker-end="url(#arrow)" d="M480 150 C520 150 520 45 556 45"/>
+<path class="d-line" marker-end="url(#arrow)" d="M480 150 C520 150 520 115 556 115"/>
+<path class="d-line" marker-end="url(#arrow)" d="M480 150 C520 150 520 185 556 185"/>
+<path class="d-line ok d-dash" marker-end="url(#arrow)" d="M480 150 C520 150 520 255 556 255"/>
+<rect class="d-box" x="560" y="20" width="264" height="50"/><text x="576" y="51">OpenAI or Anthropic</text>
+<rect class="d-box" x="560" y="90" width="264" height="50"/><text x="576" y="121">Groq or OpenRouter</text>
+<rect class="d-box" x="560" y="160" width="264" height="50"/><text x="576" y="191">Ollama on your laptop</text>
+<rect class="d-box d-ok" x="560" y="230" width="264" height="50"/><text x="576" y="261">FakeProvider, in tests</text>
+</svg><figcaption>The app depends on the yellow box only. Providers can be swapped, added or faked without touching feature code.</figcaption></figure>
+<p>The one shape matters more than the class design. A bare string throws away the stop reason and the token counts, and no later code can get them back.</p>
+<pre><code class="lang-python">from dataclasses import dataclass
+from typing import Protocol, TypeVar
+import httpx
+from pydantic import BaseModel, ValidationError
+
+@dataclass(frozen=True)
+class Completion:
+    text: str
+    stop: str   # complete, empty, truncated, refused, filtered, tool or unknown
+    input_tokens: int
+    output_tokens: int
+    provider: str
+    model: str
+
+class Provider(Protocol):
+    name: str
+    async def complete(self, system: str, user: str, *, max_tokens: int) -&gt; Completion: ...
+
+# OpenAI's codes for a 429 that waiting will not fix. Add those of your other providers.
+NEEDS_A_HUMAN = {"credit_balance_exhausted", "organization_spend_limit_exceeded",
+                 "project_spend_limit_exceeded", "api_key_spend_limit_exceeded",
+                 "organization_usage_limit_exceeded"}
+
+class ProviderError(RuntimeError):
+    def __init__(self, provider: str, status: int, code: str | None = None):
+        super().__init__(f"{provider} answered HTTP {status}")   # never the body
+        self.provider, self.status, self.code = provider, status, code
+        temporary = status in (408, 409, 429) or status &gt;= 500
+        self.retryable = temporary and code not in NEEDS_A_HUMAN
+
+def error_code(r: httpx.Response) -&gt; str | None:
+    try:
+        return r.json()["error"]["code"]
+    except (ValueError, KeyError, TypeError):   # not JSON, or another shape
+        return None
+
+OPENAI_STOP = {"stop": "complete", "length": "truncated", "content_filter": "filtered",
+               "tool_calls": "tool", "function_call": "tool"}
+ANTHROPIC_STOP = {"end_turn": "complete", "stop_sequence": "complete", "max_tokens": "truncated",
+                  "model_context_window_exceeded": "truncated", "refusal": "refused",
+                  "tool_use": "tool"}</code></pre>
+<p>A <code>Protocol</code> is Python's way to say "anything with these methods will do". Each dialect gets a class that fills in the shape. This one covers every Chat Completions provider. The HTTP client is passed in, so one client with its connection pool is shared by all calls.</p>
+<pre><code class="lang-python">class OpenAICompatible:
+    """Chat Completions dialect: OpenAI, Groq, OpenRouter, Ollama and others."""
+    def __init__(self, name: str, base_url: str, model: str, key: str, client: httpx.AsyncClient):
+        self.name, self.base_url, self.model, self.key, self.client = name, base_url, model, key, client
+
+    async def complete(self, system: str, user: str, *, max_tokens: int) -&gt; Completion:
+        r = await self.client.post(
+            f"{self.base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {self.key}"},
+            json={"model": self.model, "max_tokens": max_tokens,
+                  "messages": [{"role": "system", "content": system},
+                               {"role": "user", "content": user}]},
+        )
+        if r.status_code != 200:
+            raise ProviderError(self.name, r.status_code, error_code(r))
+        data = r.json()
+        choice, usage = data["choices"][0], data.get("usage") or {}
+        msg = choice["message"]
+        stop = OPENAI_STOP.get(choice.get("finish_reason"), "unknown")
+        text = (msg.get("content") or "").strip()
+        if msg.get("refusal"):
+            stop = "refused"
+        elif stop == "complete" and not text:
+            stop = "empty"
+        return Completion(text=text, stop=stop,
+                          input_tokens=usage.get("prompt_tokens", 0),
+                          output_tokens=usage.get("completion_tokens", 0),
+                          provider=self.name, model=data.get("model", self.model))</code></pre>
+<p>Note <code>.get(..., "unknown")</code>. A stop reason the adapter has never seen becomes "unknown", which no caller treats as complete. Two gaps are left on purpose. Network errors still leave as <code>httpx</code> exceptions; <a href="#reliability">Timeouts, retries and fallbacks</a> handles them. And OpenAI models that reject <code>max_tokens</code> need <code>max_completion_tokens</code> instead, so make that field name a setting when you add one.</p>
+
+<h3>A fake provider makes the hard cases testable</h3>
+<p>You cannot ask a real model to please truncate now, or to refuse on request, and you should not spend money or depend on a network in unit tests. A fake provider follows the same Protocol and returns exactly what the test scripts.</p>
+<pre><code class="lang-python">class FakeProvider:
+    """A provider for tests: no network, no key, and you choose every reply."""
+    name = "fake"
+    def __init__(self, *replies: Completion | Exception):
+        self.replies, self.calls = list(replies), []
+
+    async def complete(self, system: str, user: str, *, max_tokens: int) -&gt; Completion:
+        self.calls.append({"system": system, "user": user, "max_tokens": max_tokens})
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+def said(text: str, stop: str = "complete") -&gt; Completion:
+    return Completion(text, stop, input_tokens=50, output_tokens=len(text) // 4, provider="fake", model="fake-1")</code></pre>
+<p>Now the whole structured-output policy from earlier fits in one function.</p>
+<pre><code class="lang-python">T = TypeVar("T", bound=BaseModel)
+
+class Incomplete(RuntimeError): """The model stopped for a reason other than being finished."""
+class BadOutput(RuntimeError): """The model finished, but the reply never matched the schema."""
+
+async def complete_json(provider: Provider, system: str, user: str, schema: type[T],
+                        *, max_tokens: int = 400, retries: int = 1) -&gt; T:
+    prompt = user
+    for _ in range(retries + 1):
+        c = await provider.complete(system, prompt, max_tokens=max_tokens)
+        if c.stop != "complete":
+            raise Incomplete(c.stop)   # the same request would end the same way
+        try:
+            return schema.model_validate_json(c.text)
+        except ValidationError as e:
+            problems = "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())
+            prompt = f"{user}\n\nYour last reply was rejected: {problems}\nReply with corrected JSON only."
+    raise BadOutput(problems)</code></pre>
+<p>Read it from the loop down. It asks the provider, and gives up at once if the stop reason is not "complete". Then it checks the text against your Pydantic class. If the check fails, it asks again with the errors added to the question, and after the last try it raises <code>BadOutput</code>. <code>T</code> only tells the type checker that you get back the same class you passed in.</p>
+<p>Save the adapter code (the last four blocks) as <code>llm.py</code>. The test file also needs the <code>Item</code> class from above, so paste it under the imports. These are three of the seven tests:</p>
+<pre><code class="lang-python">import asyncio
+import httpx, pytest
+from llm import FakeProvider, Incomplete, OpenAICompatible, ProviderError, complete_json, said
+
+GOOD = '{"name": "Desk lamp", "price": 13.25, "currency": "EUR", "tax": "standard"}'
+
+def wire(handler):       # a real adapter talking to a fake server
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return OpenAICompatible("fakeai", "https://provider.example/v1", "small-model", "no-key", client)
+
+def test_bad_reply_gets_one_retry_that_carries_the_error():
+    fake = FakeProvider(said('{"name": "Desk lamp", "price": "13.25 EUR", "tax": "normal"}'), said(GOOD))
+    item = asyncio.run(complete_json(fake, "Extract the item.", "Desk lamp 13.25 EUR", Item))
+    assert item.currency == "EUR" and len(fake.calls) == 2
+    assert "currency: Field required" in fake.calls[1]["user"]
+
+def test_truncated_reply_is_never_parsed_or_retried():
+    fake = FakeProvider(said('{"name": "Desk lamp", "pri', stop="truncated"), said(GOOD))
+    with pytest.raises(Incomplete):
+        asyncio.run(complete_json(fake, "Extract the item.", "Desk lamp 13.25 EUR", Item))
+    assert len(fake.calls) == 1
+
+def test_error_body_never_leaves_the_adapter():
+    def handler(request):
+        return httpx.Response(429, json={"error": {"message": "Rate limit reached for org-SECRET-ID"}})
+    with pytest.raises(ProviderError) as e:
+        asyncio.run(wire(handler).complete("s", "u", max_tokens=8))
+    assert e.value.retryable and "SECRET" not in str(e.value)</code></pre>
+<pre><code class="lang-text">$ python -m pytest -q test_llm.py
+.......                                                                  [100%]
+7 passed in 0.11s</code></pre>
+<p>Seven tests, a fraction of a second, no key. The other four cover a valid reply, giving up after the retry, a <code>length</code> stop, and a spending-limit 429 that must not be marked retryable. The fake also records what it was asked, so the first test can prove that the retry really carried the validation error. A fake proves your handling is right. It proves nothing about the model's quality; that is the job of <a href="#evals">evals</a>.</p>
+<div class="repo"><h3>In the companion app: the same idea, built for streaming</h3>
+<p><code>project/app/providers.py</code> is a small adapter in 84 lines. <code>FakeProvider</code> and <code>OpenAICompatible</code> have the same <code>stream(system, user)</code> method, so <code>pipeline.py</code> never knows which one it is talking to. The fake can also break on purpose: <code>FAKE_MODE</code> makes it hang, fail or write a risky sentence. That is how the fallback is tested without a real outage. <code>from_env()</code> picks the providers and their order, so swapping a model is a settings change.</p>
+<p><b>What it gives up.</b> The method yields plain text pieces, so the token counts from <code>usage</code> are lost, and the log cannot say what an answer cost. Every failure is also one kind of <code>ProviderError</code>, with no "can retry" flag. The pipeline never retries the same provider, so it does not need one yet. A good exercise after this chapter is to add the token counts.</p></div>
+<div class="try"><h3>Try it: prove a refusal is not retried</h3>
+<p>Using <code>FakeProvider</code> and <code>said</code>, write a test showing that when the first reply is a refusal, <code>complete_json</code> raises <code>Incomplete</code> and does not make a second call, even though a good reply was waiting.</p>
+<details><summary>Show one solution</summary>
+<pre><code class="lang-python">def test_refusal_is_not_retried():
+    fake = FakeProvider(said("I can't help with that.", stop="refused"), said(GOOD))
+    with pytest.raises(Incomplete) as e:
+        asyncio.run(complete_json(fake, "Extract the item.", "Desk lamp 13.25 EUR", Item))
+    assert str(e.value) == "refused" and len(fake.calls) == 1</code></pre>
+<p>The assertion on <code>len(fake.calls)</code> is the point. Without it the test would pass even if the code had quietly paid for a second call. The caller catches <code>Incomplete</code> and serves its fixed fallback answer.</p></details></div>
+
+<h2>Common mistakes</h2>
+<ul>
+<li><b>Treating HTTP 200 as success.</b> Truncation, refusals and empty replies all arrive with 200. Read the stop reason on every call.</li>
+<li><b>Repairing bad output into plausible output.</b> Closing brackets on a cut reply, or replacing an unknown value with a default, hides the failure from every later check.</li>
+<li><b>Retrying what cannot change.</b> The same request with the same limit gives the same truncation, the same refusal, the same 400.</li>
+<li><b>Hard-coding a model name.</b> Models are retired on a published date. Keep names in configuration, read the provider's deprecation page, and alert when a fallback starts failing.</li>
+<li><b>Planning cost from one answer.</b> History is sent again on every turn. Price a whole conversation, in the languages your users write.</li>
+</ul>
+
+<h2>When you would not use this</h2>
+<p><b>Skip your own adapter</b> for a script, a notebook or a prototype with one provider. The official SDK is enough, and it already retries some errors for you. Build the adapter when a second provider, a second feature or a first test appears. When you do, keep it small. A layer that tries to expose every option of every provider becomes harder to use than the providers.</p>
+<p><b>Skip structured outputs</b> when a person reads the answer. Forcing prose into JSON fields makes the writing worse and adds a way to fail. Use it when code is the reader.</p>
+<p><b>Skip the model call</b> when rules can answer. The companion app answers a medicine question or an off-topic question with fixed text and no model call. For a crisis message, the right number of model calls is zero: fixed, reviewed text that tells the person to contact a professional or an emergency service is faster, cheaper and cannot be truncated.</p>
+<p><b>Think twice about a gateway</b> for private data. It gives you many models behind one key, and it also adds one more company that receives your users' text. That is a privacy decision before it is an engineering one.</p>

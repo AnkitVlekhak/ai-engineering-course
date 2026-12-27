@@ -1,0 +1,368 @@
+<p>A driver photographs the inspection sheet from the garage and uploads it. Your app reads it and says everything is in range. On the paper, one tyre pressure is clearly low. No error was raised, no log line turned red, and the driver has no reason to check. (The story is invented. You will build the code that produces it, and the code that stops it, below.)</p>
+<p>A model that takes or makes images, audio or video is called <b>multimodal</b> ("many modes"). Calling one is easy: you attach a file to the request you already know from <a href="#model-apis">calling models from code</a>. The hard part is that these inputs fail quietly. A misread digit looks exactly like a correct one.</p>
+<p>The mental model for the whole chapter is this: <b>everything a model sees or hears is a lossy reading of the world</b>. Lossy means some detail is thrown away. Your job is to know what gets lost, to check what can be checked with code, and to ask a person about the rest.</p>
+
+<h2>A vision model sees patches, not your page</h2>
+<p>You send a sharp scan and the model still misreads the small print. To see why, follow the image inside. A vision model cuts the picture into small squares called <b>patches</b>. Each patch is turned into a list of numbers, which the model treats much like a <a href="#llms">token</a> of text. The idea comes from the Vision Transformer paper, which showed that a sequence of image patches can go straight into a transformer, the network design behind language models (<a href="https://arxiv.org/abs/2010.11929">Dosovitskiy and others, 2020</a>).</p>
+<p>Two things follow. First, an image costs tokens, and a bigger image costs more. Second, every model has a maximum size, and a larger image is usually shrunk before the model sees it. Your 12 megapixel photo does not arrive as 12 megapixels.</p>
+<figure class="diagram"><svg viewBox="0 0 820 290" role="img" aria-label="Three stages from left to right. A phone photo of a page, 3024 by 4032 pixels, where small letters are 20 pixels tall. It is shrunk to 950 by 1266 pixels, where the same letters are 6 pixels tall. That image is cut into a grid of patches of 28 by 28 pixels, about 1564 tokens.">
+<rect class="d-box" x="20" y="50" width="200" height="180"/><text class="d-mid d-title" x="120" y="30">Your photo</text>
+<text class="d-mid" x="120" y="120">3024 x 4032 px</text><text class="d-mid d-small" x="120" y="150">small letters are</text><text class="d-mid d-small" x="120" y="170">20 px tall</text>
+<path class="d-line" marker-end="url(#arrow)" d="M228 140 H302"/><text class="d-mid d-small" x="265" y="128">shrink</text>
+<rect class="d-box d-msg" x="310" y="50" width="200" height="180"/><text class="d-mid d-title" x="410" y="30">What is read</text>
+<text class="d-mid" x="410" y="120">950 x 1266 px</text><text class="d-mid d-small" x="410" y="150">the same letters are</text><text class="d-mid d-small" x="410" y="170">6 px tall</text>
+<path class="d-line" marker-end="url(#arrow)" d="M518 140 H592"/><text class="d-mid d-small" x="555" y="128">cut up</text>
+<rect class="d-box d-info" x="600" y="50" width="200" height="180"/><text class="d-mid d-title" x="700" y="30">Patches</text>
+<path class="d-line d-dash" d="M640 50 V230 M680 50 V230 M720 50 V230 M760 50 V230 M600 95 H800 M600 140 H800 M600 185 H800"/>
+<text class="d-mid d-small" x="410" y="262">One 28 px patch holds several 6 px letters. Detail lost in the shrink cannot come back.</text>
+<text class="d-mid d-small" x="410" y="282">About 1564 tokens for this image on the tier used in the code below.</text>
+</svg><figcaption>The shrink happens before the model reads anything. Cropping to the part you care about keeps more pixels per letter.</figcaption></figure>
+<p>The exact rules differ by provider. Anthropic counts one token per 28 x 28 pixel patch and shrinks images that exceed a limit on either the long edge or the token count (<a href="https://platform.claude.com/docs/en/build-with-claude/vision">Claude vision docs</a>). OpenAI describes 32 x 32 patches for some of its models, with a per-model multiplier (<a href="https://developers.openai.com/api/docs/guides/images-vision">OpenAI images guide</a>). Both checked December 2026. Here is a simplified version of Anthropic's rule, using the limits of its standard tier (a tier is a group of models that share limits). Anthropic's newer models are on a high-resolution tier with larger limits, covered below. In the code, <code>resized</code> shrinks the picture a little at a time until both sides and the token count fit. DPI means dots per inch, the sharpness of a scan.</p>
+<pre><code class="lang-python">import math
+
+def tokens(w, h):
+    return math.ceil(w / 28) * math.ceil(h / 28)
+
+def fits(w, h, edge, budget):
+    return (math.ceil(w / 28) * 28 &lt;= edge and math.ceil(h / 28) * 28 &lt;= edge
+            and tokens(w, h) &lt;= budget)
+
+def resized(w, h, edge=1568, budget=1568):
+    scale = 1.0
+    while not fits(round(w * scale), round(h * scale), edge, budget):
+        scale -= 0.001
+    return round(w * scale), round(h * scale)
+
+# An A4 page scanned at two resolutions, and a phone photo of the same page
+for name, (w, h) in {"A4 scan, 100 DPI": (827, 1169),
+                     "A4 scan, 200 DPI": (1654, 2339),
+                     "phone photo": (3024, 4032)}.items():
+    nw, nh = resized(w, h)
+    # height in pixels of a lowercase letter in 8 pt print (about 1.4 mm)
+    before = 1.4 / 210 * w
+    after = 1.4 / 210 * nw
+    print(f"{name:17} {w}x{h} -&gt; {nw}x{nh}  {tokens(nw, nh)} tokens, "
+          f"small letters {before:.0f} px -&gt; {after:.0f} px")</code></pre>
+<pre><code class="lang-text">A4 scan, 100 DPI  827x1169 -&gt; 827x1169  1260 tokens, small letters 6 px -&gt; 6 px
+A4 scan, 200 DPI  1654x2339 -&gt; 923x1305  1551 tokens, small letters 11 px -&gt; 6 px
+phone photo       3024x4032 -&gt; 950x1266  1564 tokens, small letters 20 px -&gt; 6 px</code></pre>
+<p>On this tier, scanning at a higher resolution did not help: all three end up with letters about 6 pixels tall. What helps is sending less area. Crop to the table of readings, or send the top and bottom halves of the page as two images. You pay for two images, and each letter grows from about 6 to about 9 pixels tall.</p>
+<p>A model with larger limits helps too, at a price. Run the function with <code>edge=2576, budget=4784</code>, the high-resolution tier, and the phone photo keeps letters about 11 pixels tall for about three times the tokens. Check which tier your model is on. PDF pages are an exception: Claude's API shrinks them to the standard limits on every model, so turn a dense page into an image yourself if you need more detail (<a href="https://platform.claude.com/docs/en/build-with-claude/pdf-support">PDF support</a>).</p>
+
+<h2>Where vision fails, it fails with confidence</h2>
+<p>Someone asks, "How wide is this crack in my wall?" The model answers "about 6 mm". There was no ruler in the photo. The number came from what such photos usually show, and it reads as if it were measured.</p>
+<p>Vendors list the weak spots themselves. The Claude docs name low-quality, rotated or tiny images, approximate locations, and approximate counts, especially with many small objects (<a href="https://platform.claude.com/docs/en/build-with-claude/vision#limitations">limitations, checked December 2026</a>). A research benchmark of very simple visual questions (do two circles overlap? how often do two lines cross?) found that four strong models of its time averaged 58% where people would score close to 100% (<a href="https://arxiv.org/abs/2407.06581">Vision language models are blind</a>). Models have improved since. The lesson to keep is that reading fluent text about an image does not show that fine detail was seen.</p>
+<table><thead><tr><th>Task</th><th>What goes wrong</th><th>What to do</th></tr></thead><tbody>
+<tr><td>Small or faint text</td><td>Digits swap, decimal points vanish</td><td>Crop, send fewer things per image, check against rules</td></tr>
+<tr><td>Counting</td><td>Plausible but wrong totals</td><td>Use a detector built for counting, or ask a person</td></tr>
+<tr><td>Measuring size or distance</td><td>Invented units with no scale in view</td><td>Require a reference object or a real sensor. Otherwise refuse</td></tr>
+<tr><td>Rotated or skewed pages</td><td>Rows and columns get mixed</td><td>Fix rotation before sending</td></tr>
+<tr><td>Tables</td><td>A value slides to the neighbouring row or column</td><td>Ask for the quoted line with each value, then check it</td></tr>
+<tr><td>Judging a fault or an illness from a photo</td><td>Sounds like an expert without being one</td><td>Describe only what is visible and point to a professional</td></tr>
+</tbody></table>
+<p>Models can also return a <b>bounding box</b>: the corner coordinates of the region where something is. It is useful for showing a user where a value came from. Treat the numbers carefully. Coordinates refer to the image the model processed <em>after</em> shrinking, not to your original, so either resize the image yourself first or scale the coordinates back. Anthropic's guide explains both (<a href="https://platform.claude.com/docs/en/build-with-claude/vision-coordinates">coordinates and bounding boxes</a>). And pixels are not millimetres. A box 200 pixels wide says nothing about real size unless you know the scale.</p>
+<div class="note"><p><b>Units travel with numbers.</b> Never store a bare number from an image or a recording. Store the value, the unit as printed, and where you found it. A car tyre at 2.3 is ordinary in bar and almost flat in psi.</p></div>
+<p><b>Video</b> is many images plus a sound track. Systems usually sample frames, for example one per second, so anything that happens between two samples does not exist for the model. Frames add up quickly: 10 minutes at one frame per second is 600 images, and at 1,296 tokens for a 1000 x 1000 image that is about 780,000 tokens before anyone asks a question. Sample less, sample only when the picture changes, and send the transcript of the sound as text.</p>
+
+<h3>A generated image is a draft, not a record</h3>
+<p>You ask an image model for a poster with this week's energy readings. It looks polished, and one number is wrong. Image output has the same quiet failure as image input. OpenAI's own guide says its image models can still struggle with precise text, with keeping a character the same across pictures, and with exact layout, and that a complex prompt may take up to two minutes (<a href="https://developers.openai.com/api/docs/guides/image-generation">image generation guide, checked December 2026</a>).</p>
+<ul>
+<li>Draw charts, labels and numbers with ordinary code. Use a generated picture only for the background or the mood.</li>
+<li>Run generation as a background job and show progress. Do not hold a chat request open for it.</li>
+<li>Check the prompt and the picture before anyone sees it, and label it as AI-generated.</li>
+<li>Do not generate a picture of what a person or a home "will look like" after a treatment or a repair. It is invented, and it looks like evidence.</li>
+</ul>
+
+<h2>Read the text a document already has before you look at pixels</h2>
+<p>A PDF can be two very different things. One made by software contains real characters, called a <b>text layer</b>, which you can copy exactly. One made by a scanner or a camera contains only a picture of characters. If you treat the first kind like the second, you pay to have a model guess at letters you already had.</p>
+<p><b>OCR</b> (optical character recognition) is software that turns a picture of text into characters. A vision model can do that too, and also understand layout and meaning. They fail differently:</p>
+<table><thead><tr><th>Method</th><th>Good at</th><th>Typical failure</th><th>Cost</th></tr></thead><tbody>
+<tr><td>Text layer (a PDF library)</td><td>Exact characters</td><td>Nothing for scanned pages. Columns may come out jumbled</td><td>Free, local</td></tr>
+<tr><td>Classic OCR (for example Tesseract)</td><td>Clean, straight print. Runs on your own machine</td><td>Skew and tables hurt it (<a href="https://tesseract-ocr.github.io/tessdoc/ImproveQuality.html">its own guide</a>)</td><td>Your compute</td></tr>
+<tr><td>Vision model</td><td>Messy layouts, mixed content, returning named fields</td><td>Fills gaps with something believable</td><td>Tokens per page, data leaves your server</td></tr>
+</tbody></table>
+<p>The last failure is the important one. Bad OCR tends to produce visible garbage such as <code>1O.4</code>. A model tends to produce a tidy <code>10.4</code> or <code>16.4</code>, and you cannot tell which from the output. A good pipeline therefore decides <b>page by page</b>: use the text layer where it exists, and use pixels only for pages that need them. Some APIs do both for you. Claude's PDF support sends each page as extracted text and as an image, and notes that a page typically costs 1,500 to 3,000 text tokens on top of the image (<a href="https://platform.claude.com/docs/en/build-with-claude/pdf-support">PDF support, checked December 2026</a>).</p>
+<figure class="diagram"><svg viewBox="0 0 860 300" role="img" aria-label="A document extraction pipeline. Top row: uploaded file, guard the file, then for each page choose text layer or pixels, then the model returns fields. Bottom row, right to left: code checks the fields, a person confirms them, then they are stored. A red dashed arrow from the code checks goes down to a box saying rejected or incomplete: say so to the user.">
+<rect class="d-box" x="10" y="20" width="180" height="64"/><text class="d-mid d-title" x="100" y="47">Upload</text><text class="d-mid d-small" x="100" y="68">size, type, content</text>
+<path class="d-line" marker-end="url(#arrow)" d="M192 52 H228"/>
+<rect class="d-box d-info" x="232" y="20" width="220" height="64"/><text class="d-mid d-title" x="342" y="47">Per page</text><text class="d-mid d-small" x="342" y="68">text layer, else pixels</text>
+<path class="d-line" marker-end="url(#arrow)" d="M454 52 H490"/>
+<rect class="d-box" x="494" y="20" width="180" height="64"/><text class="d-mid d-title" x="584" y="47">Model</text><text class="d-mid d-small" x="584" y="68">fields plus quotes</text>
+<path class="d-line" marker-end="url(#arrow)" d="M676 52 H760 V140"/>
+<rect class="d-box d-msg" x="660" y="144" width="190" height="64"/><text class="d-mid d-title" x="755" y="171">Code checks</text><text class="d-mid d-small" x="755" y="192">units, ranges, count</text>
+<path class="d-line" marker-end="url(#arrow)" d="M658 176 H512"/>
+<rect class="d-box d-msg" x="318" y="144" width="190" height="64"/><text class="d-mid d-title" x="413" y="171">A person confirms</text><text class="d-mid d-small" x="413" y="192">beside the original</text>
+<path class="d-line ok" marker-end="url(#arrow)" d="M316 176 H180"/>
+<rect class="d-box d-ok" x="14" y="144" width="162" height="64"/><text class="d-mid d-title" x="95" y="181">Store</text>
+<path class="d-line bad d-dash" marker-end="url(#arrow)" d="M755 210 V250 H614"/>
+<rect class="d-box d-bad" x="300" y="228" width="310" height="52"/><text class="d-mid" x="455" y="259">Incomplete or invalid: tell the user</text>
+</svg><figcaption>The model is one step of six. Nothing reaches storage without passing the checks and the person.</figcaption></figure>
+<p>Two limits belong in the first box: a maximum file size and a maximum page count. Without a page limit, one upload can turn into hundreds of expensive images. Enforce the size limit in front of your app as well, because a web framework may receive the whole file before your code runs. Check that the first bytes match the claimed file type, since a name ending in <code>.pdf</code> proves nothing. Parse in a worker, so one slow file does not block other users (see <a href="#python-async">async</a>).</p>
+
+<h2>A schema checks the shape, only your rules check the truth</h2>
+<p>You switch on <b>structured outputs</b>, a feature that forces the reply to match your JSON schema, and the parse errors stop. The wrong numbers do not. A schema can require that <code>value</code> is a string. It cannot know that the page says 12 and not 72. The vendor docs say the same: your application still has to validate business rules that the schema does not express (<a href="https://developers.openai.com/api/docs/guides/structured-outputs">OpenAI structured outputs</a>). Also check whether the reply was cut off or refused before you parse it.</p>
+<p>So add layers of checks, each catching something the others miss:</p>
+<ol>
+<li><b>Evidence.</b> Ask the model to quote the source line for every value. Then check in code that the line exists and contains the value and unit.</li>
+<li><b>Units.</b> Keep a list of accepted units per measurement. An unknown or missing unit is a question for a person, never a default.</li>
+<li><b>Plausibility.</b> Reject numbers no real car could have. This is not the recommended range. It catches lost decimal points.</li>
+<li><b>Recompute.</b> If code can work something out, such as "is 1.6 below 2.2?", never take the model's word for it.</li>
+<li><b>Completeness.</b> Count the reading lines on the page and compare. A missing row raises no error by itself.</li>
+<li><b>Human confirmation.</b> Show the values beside the original and ask the user to confirm before anything is saved.</li>
+</ol>
+<p>The program below runs without any API key. The extractor is a fake that makes four mistakes a real model can make. Save it as <code>extract_check.py</code>. In it, <code>check_row</code> checks one row for unit, plausibility, evidence and flag. <code>check_report</code> adds completeness: it treats every line with a range, such as <code>2.2 - 2.6</code>, as a result line. <code>store</code> refuses to save until a person has confirmed.</p>
+<pre><code class="lang-python">import re
+
+# Invented inspection sheet, as a text layer or OCR would give it
+PAGE = """\
+Tyre pressure     1.6  bar    2.2 - 2.6
+Fuel pressure     3.5  bar    3.0 - 4.0
+Battery charge     12  %       40 - 100
+Tread depth       4.1  mm     1.6 - 8.0
+Brake pads        7.2  mm     3.0 - 12.0
+"""
+
+# Per item: units we accept, and limits of what a real car could plausibly have
+RULES = {
+    "Tyre pressure":  ({"bar"}, 0, 6),
+    "Fuel pressure":  ({"bar"}, 0, 10),
+    "Battery charge": ({"%"}, 0, 100),
+    "Tread depth":    ({"mm"}, 0, 20),
+    "Brake pads":     ({"mm"}, 0, 25),
+}
+
+def fake_extractor(page):
+    """Stands in for a model call. It makes four realistic mistakes."""
+    def row(item, value, unit, low, high, flag, line):
+        return dict(item=item, value=value, unit=unit, low=low, high=high,
+                    flag=flag, evidence=page.splitlines()[line])
+    return [
+        row("Tyre pressure", "1.6", "bar", 2.2, 2.6, None, 0),       # no flag
+        row("Fuel pressure", "3.5", "psi", 3.0, 4.0, "normal", 1),   # wrong unit
+        row("Battery charge", "72", "%", 40, 100, "normal", 2),      # misread value
+        row("Tread depth", "4.1", "mm", 1.6, 8.0, "normal", 3),
+    ]                                                                # Brake pads lost
+
+def computed_flag(value, low, high):
+    return "low" if value &lt; low else "high" if value &gt; high else "normal"
+
+def check_row(r):
+    problems = []
+    units, lo_ok, hi_ok = RULES.get(r["item"], (set(), 0, 0))
+    if r["unit"] not in units:
+        problems.append(f"unit {r['unit']!r} not accepted for this item")
+    try:
+        value = float(r["value"])
+    except ValueError:
+        return problems + ["value is not a number"]
+    if not lo_ok &lt;= value &lt;= hi_ok:
+        problems.append("value is not physically plausible")
+    # evidence: the quoted line must be on the page and hold value and unit as words
+    words = r["evidence"].split()
+    if r["evidence"] not in PAGE.splitlines():
+        problems.append("quoted line is not on the page")
+    elif r["value"] not in words or r["unit"] not in words:
+        problems.append("value or unit is not on the quoted line")
+    expected = computed_flag(value, r["low"], r["high"])
+    if r["flag"] != expected:
+        problems.append(f"flag says {r['flag']}, numbers say {expected}")
+    return problems
+
+def check_report(page, rows):
+    checked = [(r, check_row(r)) for r in rows]
+    found = {r["item"] for r in rows}
+    lines = [l for l in page.splitlines() if re.search(r"\d\s*-\s*\d", l)]
+    missed = [l for l in lines if not any(l.startswith(t) for t in found)]
+    return checked, missed
+
+def store(rows, confirmed_by_user):
+    if not confirmed_by_user:
+        raise PermissionError("a person must confirm the values first")
+    return rows
+
+if __name__ == "__main__":
+    checked, missed = check_report(PAGE, fake_extractor(PAGE))
+    for r, problems in checked:
+        print(f"{'REVIEW' if problems else 'ok':6} {r['item']:15} {r['value']:&gt;4} {r['unit']}")
+        for p in problems:
+            print(f"         - {p}")
+    for line in missed:
+        print("MISSED", line.split("  ")[0])
+    try:
+        store(checked, confirmed_by_user=False)
+    except PermissionError as e:
+        print("not stored:", e)</code></pre>
+<pre><code class="lang-text">REVIEW Tyre pressure    1.6 bar
+         - flag says None, numbers say low
+REVIEW Fuel pressure    3.5 psi
+         - unit 'psi' not accepted for this item
+         - value or unit is not on the quoted line
+REVIEW Battery charge    72 %
+         - value or unit is not on the quoted line
+ok     Tread depth      4.1 mm
+MISSED Brake pads
+not stored: a person must confirm the values first</code></pre>
+<p>All four mistakes were caught. Do not conclude that rules catch everything. The evidence check only proves the value is <em>somewhere on that line</em>, and if the text itself was misread by OCR, every rule agrees with the wrong number. The lab shows both.</p>
+<div class="lab" data-lab="multimodal-extract" data-title="Set the rules, then count what slips through" data-goal="Start with nothing switched on. Add one rule at a time. Find the errors that no rule catches, and see what a person can and cannot catch."></div>
+<p>Three things the lab makes visible. A model's self-reported confidence is a weak signal: it can be high on a wrong value and low on a right one, so measure it on your own data before you trust a threshold. A person who checks only flagged rows never sees an error that no rule flagged. And a confirmation screen that lists only what was extracted cannot show what is missing, so show the page itself and the row count. Real reviewers also get tired and click "Confirm" without reading. Make the screen easy: put the values that matter first and highlight the source line.</p>
+<div class="repo"><h3>Example: the delivery that shrank</h3>
+<p>Imagine a warehouse app that reads delivery notes. (The app and its numbers are invented.) A three page note lists 24 boxes on page 1, 19 on page 2 and 15 on page 3. The model call for page 3 times out, and the code treats "no reply" as "no rows". The app books 43 boxes, shows a green tick, and stock is wrong by 15.</p>
+<p>Every row it stored is correct, so no check on a row can help. Two checks on the <em>whole</em> document do. First, record a state for each page: read, empty or failed. One failed page makes the document incomplete, and an incomplete result is never shown as finished or cached. Second, use a <b>control total</b>, a sum printed on the document itself. This note says "Total: 58 boxes", and 24 + 19 is 43, so it cannot pass.</p></div>
+<div class="try"><h3>Try it: make the rules blind</h3><p>In <code>extract_check.py</code>, pretend OCR misread the page: change the battery line so it says <code>72</code> instead of <code>12</code>, and run it again. Which checks still fire on that row? What would catch it?</p><details><summary>Show one solution</summary><p>None fire. The value matches its evidence line, the unit is accepted, 72 is plausible and the flag "normal" agrees with the numbers. Only a source that did not come through the same misreading can catch it: a person looking at the original image, or a second, independent reading of the pixels that you compare field by field. Two readings can still share the same mistake.</p></details></div>
+<div class="try"><h3>Try it: close the status trap</h3><p>The extractor above returned no flag for the tyre. A tempting shortcut is <code>flag or "normal"</code>, which turns "I do not know" into "all fine". Write <code>safe_status(value, low, high, printed)</code>. Code decides when it can. When it cannot, the answer is <code>"unknown"</code>, never <code>"normal"</code>.</p><details><summary>Show one solution</summary>
+<pre><code class="lang-python">def safe_status(value, low, high, printed):
+    if value is None or (low is None and high is None):
+        return printed if printed in ("low", "high") else "unknown"
+    if low is not None and value &lt; low:
+        return "low"
+    if high is not None and value &gt; high:
+        return "high"
+    return "normal"
+
+assert safe_status(1.6, 2.2, 2.6, None) == "low"
+assert safe_status(1.6, 2.2, 2.6, "normal") == "low"
+assert safe_status(1.6, None, None, "see notes") == "unknown"</code></pre>
+<p>Then make the screen and the summary show "unknown" rows as "could not be checked". A summary must never say "all normal" while one is present.</p></details></div>
+
+<h2>Score extraction field by field, and count the silent errors</h2>
+<p>"The extractor works, I tried three sheets." A sheet has dozens of rows with several fields each, so one glance checks very little. Instead, type the correct answers for a set of documents by hand, once, and compare every field. That set is your ground truth (see <a href="#evals">evals</a>).</p>
+<p>Count four things separately, because they need different fixes: accuracy <b>per field</b> (units may be far worse than values), <b>missed</b> rows, <b>invented</b> rows, and the number that matters most, rows that are <b>wrong and were not sent to review</b>.</p>
+<pre><code class="lang-python">from extract_check import PAGE, fake_extractor, check_report
+
+FIELDS = ("value", "unit", "flag")
+TRUTH = {  # typed by a person from the page, never copied from model output
+    "Tyre pressure":  {"value": "1.6", "unit": "bar", "flag": "low"},
+    "Fuel pressure":  {"value": "3.5", "unit": "bar", "flag": "normal"},
+    "Battery charge": {"value": "12",  "unit": "%",   "flag": "low"},
+    "Tread depth":    {"value": "4.1", "unit": "mm",  "flag": "normal"},
+    "Brake pads":     {"value": "7.2", "unit": "mm",  "flag": "normal"},
+}
+
+rows = fake_extractor(PAGE)
+checked, _ = check_report(PAGE, rows)
+got = {r["item"]: r for r in rows}
+flagged = {r["item"] for r, problems in checked if problems}
+
+for f in FIELDS:
+    right = sum(got.get(t, {}).get(f) == want[f] for t, want in TRUTH.items())
+    print(f"{f:6} {right}/{len(TRUTH)} correct")
+
+missed = [t for t in TRUTH if t not in got]
+invented = [t for t in got if t not in TRUTH]
+silent = [t for t in got if t in TRUTH and t not in flagged
+          and any(got[t][f] != TRUTH[t][f] for f in FIELDS)]
+print("missed rows:", missed, " invented rows:", invented)
+print("wrong and NOT sent to review:", silent)</code></pre>
+<pre><code class="lang-text">value  3/5 correct
+unit   3/5 correct
+flag   2/5 correct
+missed rows: ['Brake pads']  invented rows: []
+wrong and NOT sent to review: []</code></pre>
+<p>Keep a mix of documents in the set: typed, scanned, rotated, photographed in poor light, two columns, several layouts, several units. Include good files too, so that an extractor which rejects everything cannot pass. Run it whenever the model, the prompt or the resize step changes.</p>
+<p><b>Ask what each check would miss.</b> A test that only confirms "the file was parsed" or "the text contains the word Total" stays green while every number is wrong. For each check in your set, change one value, one unit and one row on purpose, and see whether it goes red. Save a few real-shaped model replies as files too, so the parsing and checking code is tested on every change without a key or a bill.</p>
+
+<h2>Voice is two more lossy readings</h2>
+<p>A user says "fifteen" and the transcript says "fifty". <b>Speech to text</b> (STT) turns audio into words. <b>Text to speech</b> (TTS) turns words into audio. The errors cluster where they cost most: names, numbers, product names, mixed languages, noisy rooms, and voices the training data covered poorly.</p>
+<p>STT can also write words that nobody said. A 2024 study of one popular model found invented phrases or sentences in roughly 1% of transcriptions. About 38% of those included harmful content, and they were more common for speakers with aphasia, a language disorder that often brings longer pauses (<a href="https://arxiv.org/abs/2402.08021">Careless Whisper</a>). Practical rules follow:</p>
+<ul>
+<li>Do not send silence to the model. Detect speech first.</li>
+<li>Give the recogniser your vocabulary when the API allows it (<a href="https://developers.openai.com/api/docs/guides/speech-to-text">OpenAI speech to text</a> accepts context and keywords).</li>
+<li>Read back anything that will be saved or acted on: "I heard one five, fifteen. Is that right?" Also show it on screen.</li>
+<li>Run your text safety checks on the transcript (see <a href="#safety">guardrails</a>), and remember that a transcript loses tone and may lose a "not".</li>
+<li>Before TTS, turn symbols into words. "2.3 bar" or "7.2 mm" may be read in surprising ways. Listen to the output with your own units.</li>
+</ul>
+<p>Model names here expire. When checked in December 2026, OpenAI listed <code>whisper-1</code> and its main <code>gpt-4o</code> transcription models to shut down on 26 February 2027, and its <code>tts-1</code> and <code>gpt-4o-mini-tts</code> voices on 6 January 2027 (<a href="https://developers.openai.com/api/docs/deprecations">deprecations page</a>). Keep the model name in configuration and your audio test set ready, so that switching is a measured change and not an emergency.</p>
+
+<h2>A voice agent is a latency budget</h2>
+<p>Your bot answers correctly, three seconds late. The user says "hello?", the bot hears that as a new question, and both talk over each other. In human conversation the gap between turns is tiny: a study of ten languages found the most common gap before answering a yes-or-no question was between 0 and 200 milliseconds in each (Stivers and others 2009, as <a href="https://languagelog.ldc.upenn.edu/nll/?p=7997">summarised here</a>). Software rarely matches that, so practitioners set a budget. One practitioner guide sets 1,500 ms as the target for <b>voice-to-voice latency</b>, the time from the end of the user's speech to the first sound of the reply. In its example budget, the model start, the transcription and the end-of-turn wait (the pause before the system decides you have finished) take most of the time (<a href="https://voiceaiandvoiceagents.com/">Voice AI and voice agents primer</a>).</p>
+<p>There are two designs. A <b>chained pipeline</b> runs STT, then a text model, then TTS. You can read, log and check the text between each step. A <b>speech-to-speech</b> model takes audio in and gives audio out, which removes steps and can keep tone, but leaves fewer places to check an answer before it is heard. Where a wrong answer can hurt someone, being able to check the text first is a strong reason to start with the chain.</p>
+<figure class="diagram"><svg viewBox="0 0 840 278" role="img" aria-label="Two timelines of one voice turn. In the first, each stage waits for the one before: end of turn wait, transcribe, whole model reply, whole speech, then sound. In the second, the model streams and speech starts from the first sentence, so sound begins much earlier.">
+<text class="d-title" x="10" y="24">Each stage waits for the one before</text>
+<rect class="d-box" x="10" y="38" width="140" height="44"/><text class="d-mid" x="80" y="66">end of turn</text>
+<rect class="d-box d-info" x="150" y="38" width="100" height="44"/><text class="d-mid" x="200" y="66">STT</text>
+<rect class="d-box d-msg" x="250" y="38" width="300" height="44"/><text class="d-mid" x="400" y="66">whole model reply</text>
+<rect class="d-box d-ok" x="550" y="38" width="200" height="44"/><text class="d-mid" x="650" y="66">make all the audio</text>
+<path class="d-line bad" marker-end="url(#arrow)" d="M750 84 V116"/><text class="d-mid d-small" x="750" y="134">first sound</text>
+<text class="d-title" x="10" y="168">Stages overlap</text>
+<rect class="d-box" x="10" y="180" width="140" height="44"/><text class="d-mid" x="80" y="208">end of turn</text>
+<rect class="d-box d-info" x="150" y="180" width="100" height="44"/><text class="d-mid" x="200" y="208">STT</text>
+<rect class="d-box d-msg" x="250" y="180" width="130" height="44"/><text class="d-mid" x="315" y="208">1st sentence</text>
+<rect class="d-box d-ok" x="380" y="180" width="90" height="44"/><text class="d-mid" x="425" y="208">1st audio</text>
+<rect class="d-box d-msg d-dash" x="380" y="230" width="170" height="32"/><text class="d-mid d-small" x="465" y="251">model keeps writing</text>
+<path class="d-line ok" marker-end="url(#arrow)" d="M470 146 V178"/><text class="d-small" x="482" y="160">first sound</text>
+</svg><figcaption>Widths are illustrative. The user feels the time to first sound, not the time to finish.</figcaption></figure>
+<p>The key trick is the one from <a href="#streaming">streaming</a>: do not wait for the whole reply. Cut it into sentences and speak each as it arrives. This fake pipeline needs no key:</p>
+<pre><code class="lang-python">import asyncio, time
+
+async def fake_llm():
+    """Stands in for a streaming model: 400 ms to start, then a word every 40 ms."""
+    await asyncio.sleep(0.4)
+    for word in "Your report is in. Two values are outside the range. Shall I read them?".split():
+        yield word + " "
+        await asyncio.sleep(0.04)
+
+async def fake_tts(text):
+    await asyncio.sleep(0.15 + 0.002 * len(text))   # time to make the audio
+    return f"&lt;audio for {text.strip()!r}&gt;"
+
+async def wait_for_everything():
+    start = time.perf_counter()
+    reply = "".join([w async for w in fake_llm()])
+    await fake_tts(reply)
+    return time.perf_counter() - start
+
+async def speak_each_sentence():
+    start = time.perf_counter()
+    sentence = ""
+    async for word in fake_llm():
+        sentence += word
+        if sentence.rstrip().endswith((".", "?", "!")):
+            await fake_tts(sentence)                 # first audio is ready here
+            return time.perf_counter() - start
+
+async def main():
+    print(f"wait for the whole reply: first sound after {await wait_for_everything():.2f} s")
+    print(f"speak sentence by sentence: first sound after {await speak_each_sentence():.2f} s")
+
+asyncio.run(main())</code></pre>
+<pre><code class="lang-text">wait for the whole reply: first sound after 1.27 s
+speak sentence by sentence: first sound after 0.71 s</code></pre>
+<p>Your times will differ by a few hundredths of a second. This sketch measures only the first sound. A real one keeps reading the model while audio plays, using a queue between the two tasks. It also needs a better sentence splitter, or "2.3" and "Dr." will cut sentences in half.</p>
+<p>Two more problems belong to voice alone. <b>End of turn detection</b> decides that the user has finished. The simple method waits for a set stretch of silence. A semantic (meaning-based) method also looks at the words, so "my order number is, um" waits longer than a finished question (<a href="https://developers.openai.com/api/docs/guides/realtime-vad">OpenAI voice activity detection</a>). Wait too little and you interrupt people. Wait too long and everything feels slow. <b>Barge-in</b> means the user starts talking while the bot speaks: stop playback at once, cancel the model and TTS work, and record only the words the user actually heard.</p>
+<div class="lab" data-lab="multimodal-latency" data-title="Spend a voice turn's time budget" data-goal="Get under 1.5 seconds. Then shorten the silence wait and watch what it costs the user."></div>
+<p>For transport, browsers and phones usually connect to realtime services over <b>WebRTC</b>, a standard for live audio that copes with a shaky network, while server to server links often use WebSocket, a two-way connection that stays open (<a href="https://developers.openai.com/api/docs/guides/voice-webrtc">OpenAI WebRTC guide</a>). If a tool call will take a while, have the agent say so. Silence on a call sounds like a dropped line. Measure the slowest 5% of turns, not only the average (see <a href="#scale">speed, scale and cost</a>).</p>
+
+<h2>Faces and voices belong to people</h2>
+<p>A photo of a parked car may show a face. A voice note may carry a second person in the background. Both can identify someone for life, and nobody can change their face after a leak.</p>
+<p><b>Biometric data</b> is measurements of a body or behaviour that can pick out one person, such as a face or voice print. Law often treats it as especially sensitive. The EU's GDPR prohibits processing biometric data to identify a person, and health data, unless an exception applies, such as explicit consent for a stated purpose (<a href="https://gdpr-info.eu/art-9-gdpr/">Article 9</a>). The EU AI Act requires telling people when they are talking to an AI system, unless it is obvious, and when emotion recognition is used on them (<a href="https://artificialintelligenceact.eu/article/50/">Article 50</a>, applying since August 2026), and it bans inferring emotions at work and in schools except for medical or safety reasons (<a href="https://artificialintelligenceact.eu/article/5/">Article 5</a>, applying since February 2025). India's data protection rules were notified in November 2025 with an 18 month phased start, including clear, separate consent notices (<a href="https://static.pib.gov.in/WriteReadData/specificdocs/documents/2025/nov/doc20251117695301.pdf">government summary</a>). Checked December 2026. This is not legal advice: ask someone qualified before launch.</p>
+<p>Engineering habits that help in any country:</p>
+<ul>
+<li>Ask before the camera or microphone starts, say why, and offer a typed way to do the same thing.</li>
+<li>Keep the raw audio or image only as long as needed. If a transcript or a few fields are enough, delete the original.</li>
+<li>Remove hidden photo metadata such as location before storing or sending.</li>
+<li>Check what your provider keeps and whether it trains on your data.</li>
+<li>Say that a synthetic voice is synthetic. OpenAI's usage rules require it for its TTS voices (<a href="https://developers.openai.com/api/docs/guides/text-to-speech">text to speech</a>). Never copy a real person's voice without their recorded consent.</li>
+<li>Never let a voice alone prove identity. Voices can be imitated.</li>
+</ul>
+<p>Consent that is saved but never checked in code does nothing. See <a href="#privacy">privacy and security</a>.</p>
+<p><b>Accessibility</b> means people with different abilities can use your product, and these features can help or shut people out. A voice-only flow excludes someone who is deaf or cannot speak clearly. A photo-only flow excludes someone who cannot aim a camera. Give every mode a second route. Show live captions and a transcript for spoken replies (<a href="https://www.w3.org/WAI/media/av/">W3C guide to audio and video</a>). Give images a text alternative that serves the same purpose (<a href="https://www.w3.org/WAI/WCAG22/Understanding/non-text-content.html">WCAG 1.1.1</a>). A model can draft that text, but for a chart that people act on, a person should check it.</p>
+
+<h2>Know the bill, the mistakes, and when to skip all of this</h2>
+<p>Estimate before you build. These list prices were checked in December 2026 and will change.</p>
+<table><thead><tr><th>Job</th><th>Arithmetic</th><th>Roughly</th></tr></thead><tbody>
+<tr><td>1,000 images of 1000 x 1000</td><td>1,296 tokens each at $1 per million, the price of Claude Haiku 4.5 (<a href="https://platform.claude.com/docs/en/build-with-claude/vision">source</a>)</td><td>$1.30</td></tr>
+<tr><td>Transcribe 1,000 minutes</td><td>$0.0045 per minute with <code>gpt-transcribe</code> (<a href="https://developers.openai.com/api/docs/pricing">source</a>)</td><td>$4.50</td></tr>
+<tr><td>5 minute speech-to-speech call, each side speaking half the time</td><td>1,500 input tokens at $32 and 3,000 output tokens at $64 per million, the price of <code>gpt-realtime-2.1</code></td><td>$0.24 or more</td></tr>
+</tbody></table>
+<p>The call figure is a floor. It uses 10 audio tokens per second for the user and 20 for the assistant, and realtime sessions resend the conversation on every turn, so long calls cost more per minute than short ones, softened by cached input prices (<a href="https://developers.openai.com/api/docs/guides/voice-latency-cost">latency and cost guide</a>). Cache results by a hash of the file, but only cache results that passed your checks.</p>
+<h3>Common mistakes</h3>
+<ul>
+<li>Defaulting missing fields to "normal", zero or the usual unit.</li>
+<li>Treating a partial result as a success.</li>
+<li>Testing with clean PDFs only, when users send tilted photos.</li>
+<li>Testing voice with one accent, in a quiet room, on a good network.</li>
+<li>Logging transcripts or images with private content by accident.</li>
+</ul>
+<h3>When you would not use this</h3>
+<p>If the data exists in a structured form, ask for that: the supplier's data feed or a CSV export beats reading a picture of a table. If a form with five boxes would do, use the form. Do not use a vision model to measure anything, or a general model to diagnose from a photo. Do not build a voice agent for people who mostly use the app in public places, where they will not want to say private things aloud.</p>
+<div class="try"><h3>Try it: price your own feature</h3><p>Your app expects 2,000 reports a month, 8 pages each, sent as images of about 1,550 tokens a page at $1 per million input tokens, plus 1,200 output tokens a page at $5 per million (an example price). What is the monthly model cost, and which part is larger?</p><details><summary>Show one solution</summary><p>There are 16,000 pages. Input is 16,000 x 1,550 = 24.8 million tokens, about $25. Output is 16,000 x 1,200 = 19.2 million tokens, about $96. Output is the larger part, because every row is written back as JSON. Fewer fields and shorter quotes cut cost more than smaller images would. Human review is likely to cost far more than either: at one minute a report it is about 33 hours a month.</p></details></div>

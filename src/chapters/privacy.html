@@ -1,0 +1,557 @@
+<p>A person uploads a letter from a clinic visit, asks three questions, then changes their mind and presses "Delete my account". The app says "Done". Is it? Their words may still sit in a log file, in a trace (a saved record of one request, used for debugging) at an outside vendor, in a cache, in last night's backup and in a support ticket. Each of those copies was added by a sensible engineer solving a real problem.</p>
+<p>Privacy means knowing where personal text goes, and being able to prove it. Security means only the right person can reach it. An assistant that people tell private things to needs both. This is engineering, not legal advice: the laws are summarised so you can talk with a lawyer, not so you can skip one.</p>
+
+<h2>Health data is wider than a medical file</h2>
+<p>A user types: "My mother has had chest pain since Monday. She is 61 and lives alone in Kasol." No form field was labelled "health". No file was uploaded. Yet that one message holds a symptom, an age, a place and a family link, about a person who never opened your app.</p>
+<ul>
+<li><b>Personal data</b> is any information about a person who can be identified from it, alone or combined with other information. India's law says it in one line: "any data about an individual who is identifiable by or in relation to such data" (<a href="https://www.meity.gov.in/static/uploads/2024/06/2bf1f0e9f04e6fb4f8fef35e82c42aa5.pdf">DPDP Act 2023, section 2</a>).</li>
+<li>An <b>identifier</b> points at one person directly: a name, phone number, email or Aadhaar number (India's national id number). A <b>quasi-identifier</b> only identifies someone in combination: age, town, job, a rare condition. "The only dentist in Kasol" contains no name and still means one person.</li>
+<li><b>Health data</b> is anything that reveals the state of a person's body or mind. That includes more than test results.</li>
+</ul>
+<table><thead><tr><th>What your system holds</th><th>Why it is health data about a person</th></tr></thead><tbody>
+<tr><td>"Asthma, review in May" in a row with a user id</td><td>A condition linked to one account</td></tr>
+<tr><td>The question "can I drive after taking my epilepsy medicine?"</td><td>The question itself reveals a condition</td></tr>
+<tr><td>A photo of an injured hand</td><td>Shows an injury, and often who and where</td></tr>
+<tr><td>Sleep and heart rate from a wearable</td><td>Measurements of a body over time</td></tr>
+<tr><td>The file name of an uploaded letter</td><td>Clinics often put the patient's name in it, and file names are easy to forget</td></tr>
+<tr><td>The model's answer</td><td>It repeats the user's details back</td></tr>
+<tr><td>An embedding of a message, a summary, a cache entry</td><td>Made from the message, so treat it as a copy of the message</td></tr>
+</tbody></table>
+<p>Replacing the name with an id such as <code>7f3a</code> is <b>pseudonymisation</b>: the data no longer shows who it is about, but you hold the table that maps the id back. It lowers risk. It does not make the data anonymous. For you, who can link it back, it is still personal data.</p>
+<div class="note"><p><b>Working rule.</b> If people may write about their health, treat every user message, every answer and everything derived from them as health data. You will be right nearly every time, and you skip the borderline debates.</p></div>
+
+<h2>Draw the map before you write the policy</h2>
+<p>A user emails: "What do you have about me, and who else has it?" Many teams cannot answer. They are not hiding anything. Nobody ever wrote it down.</p>
+<p>A <b>data map</b> is a table with one row for every place personal text is stored or sent. You build it by reading code, not by holding meetings. Follow one message from the request handler to the response and write down every write to a database or file, every HTTP call that leaves your servers, and every logger call. Then ask about what code review misses: caches, analytics, error trackers, backups, exported spreadsheets.</p>
+<table><thead><tr><th>Place</th><th>Holds</th><th>Purpose</th><th>Kept for</th><th>Deleted by</th></tr></thead><tbody>
+<tr><td>messages table</td><td>redacted chat text, user id</td><td>show history</td><td>90 days</td><td>account delete, nightly purge</td></tr>
+<tr><td>model provider</td><td>prompt and answer</td><td>write the answer</td><td>up to 30 days (contract)</td><td>expires at the vendor</td></tr>
+<tr><td>app log</td><td>hashed user id, timings</td><td>debugging</td><td>30 days</td><td>log rotation</td></tr>
+<tr><td>vector index</td><td>text, embedding, user id</td><td>memory across chats</td><td>until deleted</td><td>account delete, by user id filter</td></tr>
+</tbody></table>
+<p>The rows above are an invented example. If a row has an empty cell, you have found a problem: data with no purpose should not be collected, and data with no deletion path will live for ever. The lab below is a data map you can operate. It starts with an invented weak setup.</p>
+<div class="lab" data-lab="privacy-map" data-title="Follow one message to every place it lands" data-goal="First stop the full text from leaving your company. It takes two changes. Then find a setup where nothing is left 35 days after deletion. Last, turn consent off, and compare the server with and without its consent check."></div>
+<p>Three things to take from the lab. Every copy came from a feature somebody wanted: memory, speed, debugging. Copies outside your company are controlled by a contract, not by your code. And deletion only reaches the places on a list, so the list must be complete.</p>
+
+<h2>Consent only counts where code checks it</h2>
+<p>Imagine a clinic assistant with a switch called "Use my chats to improve the service". A user turns it off. The web app respects that at once. But every Sunday a separate job, written by another team, sends the week's chats to a research agency. Nobody told that team about the switch, so the agency has the user's words on Monday.</p>
+<p><b>Consent</b> is a recorded yes from a person, for one named purpose. A consent screen is the easy half. The engineering half has three parts.</p>
+<ol>
+<li><b>Record it as history.</b> Never overwrite. Store each yes or no as a new row with the purpose, the time and the version of the text the person saw. Later you may need to show exactly what they agreed to.</li>
+<li><b>Check it at every use.</b> The check is the first line of any function that reads, sends or stores the data. No record means no.</li>
+<li><b>Make withdrawal real.</b> A no must stop processing from the next request and start deletion. The DPDP Act says the ease of withdrawing must be "comparable to the ease with which such consent was given" (section 6).</li>
+</ol>
+<p>Two more ideas travel with consent. <b>Purpose limitation</b>: data given for one purpose may not quietly be used for another. Chats collected to answer questions do not become your <a href="#evals">eval set</a> or your <a href="#own-models">fine-tuning data</a> without a separate yes. <b>Minimisation</b>: collect, send and keep the least that does the job. If the question is about a follow-up date, send the model that paragraph, not the whole letter (see <a href="#context">Prompts and context</a>). Data you never sent cannot leak from the vendor.</p>
+<p>Here is a small consent gate with a fake provider.</p>
+<pre><code class="lang-python"># consent_gate.py: consent that code checks. No API key needed.
+from datetime import datetime, timezone
+
+class ConsentRequired(Exception):
+    pass
+
+class Consents:
+    """Append-only: every change is a new row, and the newest row per purpose wins."""
+    def __init__(self): self.rows = []
+    def record(self, uid, purpose, yes, version):
+        self.rows.append({"uid": uid, "purpose": purpose, "yes": yes,
+                          "version": version, "at": datetime.now(timezone.utc)})
+    def allows(self, uid, purpose) -&gt; bool:
+        for r in reversed(self.rows):
+            if r["uid"] == uid and r["purpose"] == purpose:
+                return r["yes"]
+        return False                    # no record means no
+
+def require(consents, uid, purpose):
+    if not consents.allows(uid, purpose):
+        raise ConsentRequired(purpose)
+
+class FakeProvider:
+    def __init__(self): self.calls = 0
+    def complete(self, prompt):
+        self.calls += 1
+        return "(answer)"
+
+def explain_letter(consents, provider, uid, letter_text):
+    # first line, before any read or send
+    require(consents, uid, "explain_letters")
+    return provider.complete("Explain this letter:\n" + letter_text)
+
+def add_to_eval_set(consents, uid, question, eval_set):
+    # a different purpose needs its own yes
+    require(consents, uid, "research")
+    eval_set.append(question)
+
+if __name__ == "__main__":
+    c, p, evals = Consents(), FakeProvider(), []
+    c.record("u1", "explain_letters", True, "v3")
+    print("1.", explain_letter(c, p, "u1", "I have asthma"), "| provider calls:", p.calls)
+    try:
+        add_to_eval_set(c, "u1", "what is a referral?", evals)
+    except ConsentRequired as e:
+        print("2. refused, missing consent for:", e, "| eval set size:", len(evals))
+    c.record("u1", "explain_letters", False, "v3")     # the user withdraws
+    try:
+        explain_letter(c, p, "u1", "I have asthma")
+    except ConsentRequired as e:
+        print("3. refused after withdrawal:", e, "| provider calls:", p.calls)</code></pre>
+<pre><code class="lang-text">1. (answer) | provider calls: 1
+2. refused, missing consent for: research | eval set size: 0
+3. refused after withdrawal: explain_letters | provider calls: 1</code></pre>
+<p>Line 2 is purpose limitation working: a yes for explaining letters is not a yes for the eval set. Line 3 shows the provider call count staying at 1 after withdrawal. Count the calls in your tests. "The function raised" is weaker proof than "nothing was sent".</p>
+<div class="warn"><p><b>Keep the crisis path open.</b> A person in crisis who has not ticked a box must still see the fixed helpline reply from <a href="#safety">Guardrails and safety</a>. Run the crisis check on your own server, let it store no message, and put the consent gate after it, not before.</p></div>
+<div class="repo"><h3>Example: find every reader</h3>
+<p>Take the invented clinic assistant again. The team lists every program that reads the chat table: the web app, the Sunday export, a monthly statistics script and a support screen. That makes four readers, and one of them checks consent. The repair is not four new checks. They move the check into the one function that opens the chat table and take direct database access away from the other programs. A fifth reader, written next year, then gets the check without knowing about it.</p></div>
+<div class="try"><h3>Try it: prove that a no sends nothing</h3>
+<p>Write two tests for <code>explain_letter</code>: one for a user with no consent record, one for a user who said yes and then no. Each must check that the provider was called zero times.</p>
+<details><summary>Show one solution</summary>
+<pre><code class="lang-python"># test_consent.py: run with  pytest -q test_consent.py
+import pytest
+from consent_gate import Consents, ConsentRequired, FakeProvider, explain_letter
+
+def test_no_record_means_no_call():
+    c, p = Consents(), FakeProvider()
+    with pytest.raises(ConsentRequired):
+        explain_letter(c, p, "u9", "I have asthma")
+    assert p.calls == 0                      # nothing left the building
+
+def test_withdrawal_wins_over_an_older_yes():
+    c, p = Consents(), FakeProvider()
+    c.record("u9", "explain_letters", True, "v3")
+    c.record("u9", "explain_letters", False, "v3")
+    with pytest.raises(ConsentRequired):
+        explain_letter(c, p, "u9", "I have asthma")
+    assert p.calls == 0</code></pre>
+<p>Both pass against the code above. To see why the call count matters, move the <code>require</code> line below the provider call: the function still raises, and only the <code>p.calls == 0</code> line catches the leak.</p></details></div>
+
+<h2>Redaction helps only before the text leaves</h2>
+<p>Imagine a team that wants to stop names and phone numbers reaching its chat model. Their redactor works best on English, and many users write in other languages. So they first send each message to a hosted translation service, then redact the English text, then call the chat model. The chat model now sees no phone number. The translation service saw all of them.</p>
+<p><b>Redaction</b> replaces identifiers with placeholders such as <code>[PHONE]</code> before text is sent or stored. The script below runs the same invented message through both orders. The fake vendor records everything it receives.</p>
+<pre><code class="lang-python"># redact.py: why the order of redaction steps matters. No API key needed.
+import re, textwrap
+
+# Most specific first, so a 12-digit id (Aadhaar shape) is not eaten as a phone.
+PATTERNS = [
+    ("EMAIL", re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")),
+    ("ID12",  re.compile(r"\b\d{4}[ -]\d{4}[ -]\d{4}\b|\b\d{12}\b")),
+    ("PHONE", re.compile(r"(?:\+91[ -]?)?\b\d{5}[ -]?\d{5}\b")),
+]
+
+def redact_local(text: str) -&gt; str:
+    """Runs on your own machine. Nothing leaves the process."""
+    for label, pat in PATTERNS:
+        text = pat.sub(f"[{label}]", text)
+    return text
+
+class FakeVendor:
+    """Stands in for any outside API. It remembers every byte it was sent."""
+    def __init__(self): self.received = []
+    def translate(self, text):         # this message is English already, so no change
+        self.received.append(text)
+        return text
+    def chat(self, text):
+        self.received.append(text)
+        return "(answer)"
+
+MSG = ("I am Meera Nair, phone 98765 43210, mail meera@example.com. "
+       "I have asthma. I am the only dentist in Kasol.")
+
+def translate_first(msg, vendor):      # translate outside, redact, then chat
+    return vendor.chat(redact_local(vendor.translate(msg)))
+
+def redact_first(msg, vendor):         # redact here, then translate, then chat
+    return vendor.chat(vendor.translate(redact_local(msg)))
+
+if __name__ == "__main__":
+    for flow in (translate_first, redact_first):
+        v = FakeVendor(); flow(MSG, v)
+        print(f"--- {flow.__name__}: vendor received {len(v.received)} message(s)")
+        for r in v.received:
+            print(textwrap.fill(r, 76, initial_indent="    ", subsequent_indent="    "))</code></pre>
+<pre><code class="lang-text">--- translate_first: vendor received 2 message(s)
+    I am Meera Nair, phone 98765 43210, mail meera@example.com. I have
+    asthma. I am the only dentist in Kasol.
+    I am Meera Nair, phone [PHONE], mail [EMAIL]. I have asthma. I am the
+    only dentist in Kasol.
+--- redact_first: vendor received 2 message(s)
+    I am Meera Nair, phone [PHONE], mail [EMAIL]. I have asthma. I am the
+    only dentist in Kasol.
+    I am Meera Nair, phone [PHONE], mail [EMAIL]. I have asthma. I am the
+    only dentist in Kasol.</code></pre>
+<figure class="diagram"><svg viewBox="0 0 820 340" role="img" aria-label="Two orders of the same steps. In A, your server sends the full text with name, phone and condition across the boundary to a translation service, then redacts the translation and sends it to the model provider. In B, your server passes the text to a redactor inside your own systems, and only redacted text crosses the boundary to the translation service and the model provider.">
+<path class="d-line d-dash" d="M572 14V308"/>
+<text class="d-small" x="560" y="330" text-anchor="end">inside your systems</text>
+<text class="d-small" x="584" y="330">outside your company</text>
+<text class="d-title" x="20" y="30">A. Translate outside, then redact</text>
+<rect class="d-box" x="20" y="46" width="170" height="100"/>
+<text class="d-mid" x="105" y="92">Your server</text>
+<text class="d-small d-mid" x="105" y="112">holds the full text</text>
+<path class="d-line bad" marker-end="url(#arrow)" d="M190 76H596"/>
+<text class="d-mid" x="380" y="68">1. full text: name, phone, asthma</text>
+<rect class="d-box d-bad" x="600" y="54" width="200" height="40"/>
+<text class="d-mid" x="700" y="79">Translation service</text>
+<path class="d-line" marker-end="url(#arrow)" d="M190 126H596"/>
+<text class="d-mid" x="380" y="118">2. redacted text</text>
+<rect class="d-box d-ok" x="600" y="106" width="200" height="40"/>
+<text class="d-mid" x="700" y="131">Model provider</text>
+<text class="d-title" x="20" y="196">B. Redact first, on your own server</text>
+<rect class="d-box" x="20" y="212" width="170" height="70"/>
+<text class="d-mid" x="105" y="243">Your server</text>
+<text class="d-small d-mid" x="105" y="263">holds the full text</text>
+<path class="d-line" marker-end="url(#arrow)" d="M190 247H246"/>
+<rect class="d-box d-ok" x="250" y="212" width="180" height="70"/>
+<text class="d-mid" x="340" y="243">Local redactor</text>
+<text class="d-small d-mid" x="340" y="263">patterns, small model</text>
+<path class="d-line" marker-end="url(#arrow)" d="M430 247H596"/>
+<text class="d-mid" x="498" y="239">redacted text</text>
+<rect class="d-box d-ok" x="600" y="212" width="200" height="70"/>
+<text class="d-mid" x="700" y="241">Translation service,</text>
+<text class="d-mid" x="700" y="263">then model provider</text>
+</svg><figcaption>Count the arrows that cross the dashed line carrying the full text. In A there is one, because a helpful step runs before the redaction step. In B there are none.</figcaption></figure>
+<p><b>Order is the whole point.</b> Any outside call that runs before redaction receives the raw text: translation, speech to text, spelling, even a hosted service that removes names for you. So redact on your own server before the first outside call. If patterns are not enough, run a small name-finding model on your own machines. <a href="https://presidio.dataprivacystack.org/">Presidio</a> is a common open-source choice that combines patterns with a local language model.</p>
+<p><b>Local patterns miss things.</b> Look at the last message in the output: the name is still there. The local step also has to cope with every language your users write, so test it in each one. A pattern can describe a phone number. It cannot know that two capitalised words are a person. Even perfect name removal leaves "the only dentist in Kasol". Presidio says this about itself: "there is no guarantee that Presidio will find all sensitive information". Mixed-language text such as Hinglish makes detection harder still.</p>
+<p><b>Too much redaction breaks the answer.</b> A loose phone pattern will eat dates and doses, and then the model answers about an appointment on <code>[PHONE]</code>. Test your patterns on ordinary messages, not only on contact details.</p>
+<p>So redaction lowers risk and never ends your duties. Redacted text with a condition and a user id is still personal data. You still need consent, a contract with the vendor and a deletion path. Put redaction in one function at the boundary, and make every outbound call and every log line pass through it.</p>
+
+<h2>Deleting means every copy</h2>
+<p>Return to the person who pressed "Delete my account". The handler ran <code>DELETE FROM messages WHERE user_id = ...</code> and returned success. Three months later a developer opens a log to debug something else and reads that person's questions about their marriage.</p>
+<p><b>Retention</b> is how long each store keeps data. Decide it per row of your data map, and prefer short: old data has little value to you and full value to an attacker. A law can also set a minimum, as the India section below shows. <b>Deletion</b> is removing one person's data from every row of the map when they ask or when the purpose ends. The picture shows why one <code>DELETE</code> is not enough.</p>
+<figure class="diagram"><svg viewBox="0 0 820 330" role="img" aria-label="Timeline of how long copies of one user's text live after they delete their account on day 0. Database rows are deleted at once. The answer cache expires after 7 days. Backups are destroyed after 30 days. Vendor copies last up to 30 days. An app log that contains text lasts 90 days. A vector index has no expiry and keeps the text until someone deletes it.">
+<text class="d-title" x="200" y="24">Day 0: the user presses "Delete my account"</text>
+<text x="20" y="63">Database rows</text>
+<rect class="d-box d-ok" x="200" y="44" width="8" height="28"/>
+<text class="d-small" x="218" y="63">deleted in the same request</text>
+<text x="20" y="103">Answer cache</text>
+<rect class="d-box d-msg" x="200" y="84" width="42" height="28"/>
+<text class="d-small" x="252" y="103">expires after 7 days</text>
+<text x="20" y="143">Backups</text>
+<rect class="d-box d-msg" x="200" y="124" width="180" height="28"/>
+<text class="d-small" x="390" y="143">destroyed after 30 days</text>
+<text x="20" y="183">Vendor copies</text>
+<rect class="d-box d-msg" x="200" y="164" width="180" height="28"/>
+<text class="d-small" x="390" y="183">kept up to 30 days by contract</text>
+<text x="20" y="223">App log with text</text>
+<rect class="d-box d-bad" x="200" y="204" width="540" height="28"/>
+<text class="d-small d-mid" x="470" y="223">kept 90 days, readable by every engineer</text>
+<text x="20" y="263">Vector index</text>
+<rect class="d-box d-bad" x="200" y="244" width="600" height="28"/>
+<text class="d-small d-mid" x="500" y="263">no expiry: stays until someone deletes it</text>
+<path class="d-line" d="M200 292H800"/>
+<path class="d-line" d="M200 286V298M380 286V298M560 286V298M740 286V298"/>
+<text class="d-small d-mid" x="200" y="318">day 0</text>
+<text class="d-small d-mid" x="380" y="318">30</text>
+<text class="d-small d-mid" x="560" y="318">60</text>
+<text class="d-small d-mid" x="740" y="318">90</text>
+</svg><figcaption>Invented but typical settings. Copies with an expiry end by themselves, some of them months later. The vector index has none, so its copy ends only if somebody wrote code to delete it.</figcaption></figure>
+<ul>
+<li><b>Logs.</b> You usually cannot delete one person's lines from a log. So do not put message text there. Log a hashed user id, sizes, timings and error types (more in <a href="#operate">CI, deployment and monitoring</a>).</li>
+<li><b>Traces.</b> Tracing tools usually record the full prompt and answer of every step, and often at an outside vendor. LangSmith, for example, needs <code>LANGSMITH_HIDE_INPUTS=true</code> and <code>LANGSMITH_HIDE_OUTPUTS=true</code>, or an anonymizer, to stop that (<a href="https://docs.langchain.com/langsmith/mask-inputs-outputs">LangSmith docs</a>, checked December 2026).</li>
+<li><b>Caches.</b> Give every entry an expiry and a user id. A cache shared between users can hand one person's words to another (see <a href="#scale">Speed, scale and cost</a>).</li>
+<li><b>Vector indexes.</b> An embedding is a copy. Store the user id as metadata on every vector so you can delete by filter (see <a href="#embeddings">Embeddings and vector search</a>).</li>
+<li><b>Backups.</b> You cannot edit a backup. Set a rotation period, say it in your privacy notice, and keep a list of deleted user ids so you can delete them again after a restore.</li>
+</ul>
+<p>The fix is one registry of stores and one test that hunts for leftovers. The test plants a <b>canary</b>, a unique string that exists nowhere else, then deletes the user and searches everywhere.</p>
+<pre><code class="lang-python"># deletion.py: a delete list, and a search for what it missed.
+class Store:
+    def __init__(self, name): self.name, self.rows = name, []
+    def write(self, uid, text): self.rows.append((uid, text))
+    def delete_user(self, uid):
+        before = len(self.rows)
+        self.rows = [r for r in self.rows if r[0] != uid]
+        return before - len(self.rows)
+    def contains(self, needle): return any(needle in t for _, t in self.rows)
+
+messages, cache = Store("messages"), Store("answer_cache")
+vectors = Store("vector_index")
+suggestions = Store("suggestions")          # added later, for "people also asked"
+REGISTRY = [messages, cache, vectors]       # ... and never registered here
+EVERYTHING = [messages, cache, vectors, suggestions]
+
+def handle_chat(uid, text):
+    for s in EVERYTHING: s.write(uid, text)
+
+def delete_account(uid):
+    return {s.name: s.delete_user(uid) for s in REGISTRY}
+
+if __name__ == "__main__":
+    canary = "CANARY-7f3a91"                # a string that exists nowhere else
+    handle_chat("u1", f"my migraine is back {canary}")
+    print("deleted:", delete_account("u1"))
+    left = [s.name for s in EVERYTHING if s.contains(canary)]
+    print("canary still found in:", left or "nowhere")</code></pre>
+<pre><code class="lang-text">deleted: {'messages': 1, 'answer_cache': 1, 'vector_index': 1}
+canary still found in: ['suggestions']</code></pre>
+<p>The delete function reported success for everything it knew about. Only the canary search found the store it did not know about. In a real system, run this against a staging copy: write a canary through the public API, call delete, then search the database, the index, the cache, the log files and the file bucket.</p>
+<div class="try"><h3>Try it: make a forgotten store impossible</h3>
+<p>Change <code>deletion.py</code> so that a new store cannot be created without landing on the delete list. Then write the canary check as a pytest test that also proves another user's data survives.</p>
+<details><summary>Show one solution</summary>
+<pre><code class="lang-python"># deletion_fixed.py: every store lands on the delete list.
+class Store:
+    ALL = []                                 # the registry fills itself
+    def __init__(self, name):
+        self.name, self.rows = name, []
+        Store.ALL.append(self)
+    def write(self, uid, text): self.rows.append((uid, text))
+    def delete_user(self, uid):
+        before = len(self.rows)
+        self.rows = [r for r in self.rows if r[0] != uid]
+        return before - len(self.rows)
+    def contains(self, needle): return any(needle in t for _, t in self.rows)
+
+NAMES = ("messages", "answer_cache", "vector_index", "suggestions")
+messages, cache, vectors, suggestions = (Store(n) for n in NAMES)
+
+def handle_chat(uid, text):
+    for s in Store.ALL: s.write(uid, text)
+
+def delete_account(uid):
+    return {s.name: s.delete_user(uid) for s in Store.ALL}
+
+def test_canary_is_gone_everywhere():
+    canary = "CANARY-7f3a91"
+    handle_chat("u1", f"my migraine is back {canary}")
+    handle_chat("u2", "someone else's message")
+    delete_account("u1")
+    assert [s.name for s in Store.ALL if s.contains(canary)] == []
+    # the other user's data survived
+    assert all(len(s.rows) == 1 for s in Store.ALL)</code></pre>
+<p>Each store built from this class registers itself, so nobody has to remember the list. A feature that writes somewhere else, such as a shared spreadsheet or an email, still goes around it. That is why the canary search in staging must also look at places outside the registry. The second assert matters as much as the first: a delete that removes everybody's data also makes the canary disappear.</p></details></div>
+
+<h2>Vendors and laws: what they promise and what they ask</h2>
+<p>Each time you call a model API, you hand a copy of the prompt to another company. What they may do with it is written in their data terms, and the terms differ. Read the page yourself before launch. This is what the official pages said when checked in December 2026.</p>
+<table><thead><tr><th>Provider (API, not the consumer app)</th><th>Training on your data</th><th>Default retention</th><th>Zero data retention</th></tr></thead><tbody>
+<tr><td><a href="https://developers.openai.com/api/docs/guides/your-data">OpenAI</a></td><td>Not used to train unless you opt in</td><td>Abuse monitoring logs up to 30 days. Some endpoints also store state: the Responses API keeps responses for at least 30 days unless you send <code>store: false</code></td><td>Needs approval from OpenAI</td></tr>
+<tr><td>Anthropic (<a href="https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data">retention</a>, <a href="https://privacy.claude.com/en/articles/7996868-is-my-data-used-for-model-training">training</a>)</td><td>Not used to train by default. Feedback you send is an exception</td><td>Inputs and outputs deleted within 30 days. Up to 2 years if flagged for a usage policy violation, and 5 years for feedback you submit</td><td>By agreement</td></tr>
+<tr><td><a href="https://console.groq.com/docs/your-data">Groq</a></td><td>Not allowed unless you permit or instruct it (<a href="https://console.groq.com/docs/legal/services-agreement">services agreement</a>, section 4)</td><td>Not retained by default. May be logged up to 30 days for reliability or abuse checks</td><td>Any customer can switch it on in Data Controls</td></tr>
+</tbody></table>
+<p>Three habits follow. "Not trained on" does not mean "not stored". Consumer apps and APIs from the same company have different terms. And every other vendor that sees text, such as a trace tool or an error tracker, needs the same reading, with its retention number copied into your data map.</p>
+<p>Laws turn these ideas into duties. This is the shape of three of them.</p>
+<table><thead><tr><th></th><th>India: DPDP Act 2023</th><th>EU: GDPR</th><th>US: HIPAA</th></tr></thead><tbody>
+<tr><td>Applies to</td><td>Digital personal data processed in India, or abroad when offering goods or services to people in India (section 3)</td><td>Organisations established in the EU, and others that offer goods or services to people in the EU or monitor their behaviour (<a href="https://gdpr-info.eu/art-3-gdpr/">Article 3</a>)</td><td>Health plans, clearinghouses, care providers that bill electronically, and their business associates (<a href="https://www.law.cornell.edu/cfr/text/45/160.103">45 CFR 160.103</a>)</td></tr>
+<tr><td>Health data</td><td>No separate sensitive category: all personal data has the same duties</td><td>A "special category" with stricter conditions (<a href="https://gdpr-info.eu/art-9-gdpr/">Article 9</a>)</td><td>"Protected health information" held by those organisations</td></tr>
+<tr><td>Consent</td><td>Free, specific, informed, unconditional, unambiguous, by a clear action. Withdrawing must be about as easy as giving (section 6). A short list of other uses is allowed, such as a medical emergency (section 7)</td><td>One of several legal bases. For health data, explicit consent is a common choice</td><td>Rules on permitted uses. Vendors that touch the data sign a business associate agreement</td></tr>
+<tr><td>Deletion</td><td>Erase when consent is withdrawn or the purpose is over, and make your processors (vendors that handle the data for you) erase too (section 8)</td><td>Right to erasure (<a href="https://gdpr-info.eu/art-17-gdpr/">Article 17</a>), storage limitation (<a href="https://gdpr-info.eu/art-5-gdpr/">Article 5</a>)</td><td>No general right to have records deleted</td></tr>
+<tr><td>Breach</td><td>Tell each affected person and the Data Protection Board without delay, with details to the Board within 72 hours (section 8 and rule 7)</td><td>Tell the regulator within 72 hours where feasible (<a href="https://gdpr-info.eu/art-33-gdpr/">Article 33</a>)</td><td>A separate breach notification rule applies</td></tr>
+</tbody></table>
+<p><b>Where DPDP stands (checked December 2026).</b> The Act became law on 11 August 2023 and starts in steps. The DPDP Rules, 2025 were notified in November 2025 (<a href="https://www.meity.gov.in/static/uploads/2025/11/53450e6e5dc0bfa85ebd78686cadad39.pdf">Gazette text</a>). Registration of <b>consent managers</b>, companies that help people give and withdraw consent across services, opened on 13 November 2026. User rights, company duties and the Board's penalties are scheduled to start on <b>13 May 2027</b> (<a href="https://www.pib.gov.in/PressReleasePage.aspx?PRID=2353332">ministry year-end review, 22 December 2026</a>). So most of the India column above is not yet in force, and you have a date to build for.</p>
+<p>Four points to raise with a lawyer:</p>
+<ul>
+<li><b>You answer for your vendors.</b> The company that decides why and how data is processed is the <b>Data Fiduciary</b>. It stays responsible for what its vendors, the <b>Data Processors</b>, do (section 8).</li>
+<li><b>Penalties are large.</b> Up to 250 crore rupees for failing to keep reasonable security safeguards. User requests must be answered within ninety days (<a href="https://static.pib.gov.in/WriteReadData/specificdocs/documents/2025/nov/doc20251117695301.pdf">government summary</a>).</li>
+<li><b>Under 18 is a child.</b> Processing their data needs verifiable consent from a parent or guardian (section 9), with limited exceptions, for example for clinics.</li>
+<li><b>There is a minimum retention too.</b> Rule 8(3) says to keep personal data, traffic data and processing logs for at least one year, for listed purposes such as lawful requests from the State, and then erase them. Its own example applies even after a user deletes their account. This pulls against "delete at once". Ask how it applies to chat text. Keep anything held for this reason away from the product, and give it an end date on your data map.</li>
+</ul>
+<p>HIPAA surprises people: a wellness app that sells directly to consumers is often outside it, while the same app working for a hospital is usually inside. Outside HIPAA does not mean outside the law: the US Federal Trade Commission has its own <a href="https://www.law.cornell.edu/cfr/text/16/318.1">health breach rule</a> for such companies.</p>
+
+<h2>Logged in is not the same as allowed</h2>
+<p>Ravi opens their own clinic letter. The address bar says <code>/letters/2</code>. Ravi changes the 2 to a 1 and presses Enter, and is now looking at Asha's letter. No password was broken. Ravi asked, and the server answered.</p>
+<p><b>Authentication</b> answers "who is this?": passwords, sessions, tokens. <b>Authorisation</b> answers "may this person do this, to this thing?". The bug above is called <b>IDOR</b>, insecure direct object reference: the server trusts an id from the request without checking who owns the thing it names. OWASP ranks the same flaw, under the name broken object level authorisation, as the first risk in its <a href="https://api-security.owasp.org/editions/2023/en/0xa1-broken-object-level-authorization">API Security Top 10</a>.</p>
+<figure class="diagram"><svg viewBox="0 0 820 300" role="img" aria-label="Two handlers receive the same request, GET /letters/1, from Ravi, who is logged in. Handler A checks only that Ravi is logged in and queries WHERE id = 1, so it returns Asha's letter. Handler B adds AND user_id = ravi to the query, no row matches, and it returns 404 not found.">
+<rect class="d-box d-msg" x="20" y="40" width="170" height="60"/>
+<text class="d-mid" x="105" y="75">Ravi, logged in</text>
+<path class="d-line" marker-end="url(#arrow)" d="M190 70H356"/>
+<text class="d-small d-mid" x="273" y="60">GET /letters/1</text>
+<rect class="d-box" x="360" y="26" width="220" height="88"/>
+<text class="d-title d-mid" x="470" y="50">Handler A</text>
+<text class="d-small d-mid" x="470" y="74">logged in? yes</text>
+<text class="d-small d-mid" x="470" y="96">WHERE id = 1</text>
+<path class="d-line bad" marker-end="url(#arrow)" d="M580 70H636"/>
+<rect class="d-box d-bad" x="640" y="40" width="160" height="60"/>
+<text class="d-mid" x="720" y="66">Asha's letter</text>
+<text class="d-small d-mid" x="720" y="86">leaked</text>
+<rect class="d-box d-msg" x="20" y="198" width="170" height="60"/>
+<text class="d-mid" x="105" y="233">Ravi, logged in</text>
+<path class="d-line" marker-end="url(#arrow)" d="M190 228H356"/>
+<text class="d-small d-mid" x="273" y="218">GET /letters/1</text>
+<rect class="d-box" x="360" y="174" width="220" height="108"/>
+<text class="d-title d-mid" x="470" y="198">Handler B</text>
+<text class="d-small d-mid" x="470" y="222">logged in? yes</text>
+<text class="d-small d-mid" x="470" y="244">WHERE id = 1</text>
+<text class="d-small d-mid" x="470" y="266">AND user_id = 'ravi'</text>
+<path class="d-line ok" marker-end="url(#arrow)" d="M580 228H636"/>
+<rect class="d-box d-ok" x="640" y="198" width="160" height="60"/>
+<text class="d-mid" x="720" y="224">404 not found</text>
+<text class="d-small d-mid" x="720" y="244">no row matches</text>
+</svg><figcaption>Both handlers authenticate Ravi correctly. Only handler B asks whose letter it is, and it asks inside the query, where it cannot be skipped.</figcaption></figure>
+<div class="lab" data-lab="privacy-idor" data-title="Walk through other people's letters" data-goal="Start with the login check and count the leaks. Then try to stop them with random ids alone. Find the only setting that survives a leaked id."></div>
+<p>The script below shows the bug and its fix, and a second classic: SQL built by gluing strings.</p>
+<pre><code class="lang-python"># ownership.py: safe and unsafe lookups. Standard library only.
+import sqlite3
+
+db = sqlite3.connect(":memory:")
+db.execute("CREATE TABLE letters "
+           "(id INTEGER PRIMARY KEY, user_id TEXT, summary TEXT)")
+db.executemany("INSERT INTO letters (user_id, summary) VALUES (?, ?)",
+               [("asha", "Asthma, review in May"), ("ravi", "Sprained ankle")])
+
+def letter_unsafe(letter_id):
+    # IDOR: any logged-in user can ask for any id
+    q = "SELECT summary FROM letters WHERE id = ?"
+    return db.execute(q, (letter_id,)).fetchone()
+
+def letter_owned(uid, letter_id):
+    # the owner is part of the question, so another user's row cannot match
+    q = "SELECT summary FROM letters WHERE id = ? AND user_id = ?"
+    return db.execute(q, (letter_id, uid)).fetchone()
+
+def search_unsafe(uid, word):
+    # SQL built by gluing text together: the user's text becomes part of the command
+    q = ("SELECT summary FROM letters "
+         f"WHERE user_id = '{uid}' AND summary LIKE '%{word}%'")
+    return db.execute(q).fetchall()
+
+def search_safe(uid, word):
+    # placeholders: the database receives the command and the values separately
+    q = "SELECT summary FROM letters WHERE user_id = ? AND summary LIKE ?"
+    return db.execute(q, (uid, f"%{word}%")).fetchall()
+
+if __name__ == "__main__":
+    print("ravi asks for letter 1, no owner check:", letter_unsafe(1))
+    print("ravi asks for letter 1, owner check:   ", letter_owned("ravi", 1))
+    attack = "' OR 1=1 --"
+    print("ravi searches with an attack, glued SQL:", search_unsafe("ravi", attack))
+    print("ravi searches with an attack, placeholders:", search_safe("ravi", attack))</code></pre>
+<pre><code class="lang-text">ravi asks for letter 1, no owner check: ('Asthma, review in May',)
+ravi asks for letter 1, owner check:    None
+ravi searches with an attack, glued SQL: [('Asthma, review in May',), ('Sprained ankle',)]
+ravi searches with an attack, placeholders: []</code></pre>
+<p>In the third line the attacker's text closed the quote, added <code>OR 1=1</code> and commented out the rest, so the owner filter vanished. This is <b>SQL injection</b>. With placeholders the database receives the command and the values on separate channels, so a value can never become a command (<a href="https://www.psycopg.org/psycopg3/docs/basic/params.html">psycopg docs</a>). Five rules cover most of this section:</p>
+<ul>
+<li>Take the user id from the session on the server. Never from the body, the query string or a header the client can set.</li>
+<li>Put the owner in every query, as in <code>letter_owned</code>. A check in the handler can be forgotten in the next handler.</li>
+<li>Answer 404 for "not yours", the same as for "does not exist".</li>
+<li>Always use placeholders for values. Table and column names cannot be placeholders, so take them only from constants in your code.</li>
+<li>Test every reader with two users. A table of readers, as below, makes a missing owner filter fail loudly.</li>
+</ul>
+<pre><code class="lang-python"># test_ownership.py: run with  pytest -q test_ownership.py
+import pytest
+from ownership import letter_owned, search_safe
+
+# every function that reads user data goes in this table
+READERS = {
+    "letter": lambda uid: letter_owned(uid, 1),          # letter 1 belongs to asha
+    "search": lambda uid: search_safe(uid, "Asthma"),
+}
+
+@pytest.mark.parametrize("name", READERS)
+def test_other_user_gets_nothing(name):
+    assert READERS[name]("asha")                 # the owner sees the data
+    assert not READERS[name]("ravi")             # anyone else sees nothing</code></pre>
+<p>Both tests pass. Change the first reader to call <code>letter_unsafe(1)</code> and the letter test fails at once. If a model writes SQL for you, as in <a href="#agents">Tools, agents and MCP</a>, add a read-only database role and an allow-list of tables, because the model's output is untrusted input.</p>
+
+<h2>The doors people forget</h2>
+<p>An attacker does not need a clever trick against the model if an ordinary door is open. Here are six.</p>
+<h3>Secrets</h3>
+<p>A <b>secret</b> is any value that grants access: API keys, database passwords, session signing keys. Keep them in environment variables or a secret manager. Never put them in code, in a prompt, in a log line or in anything sent to the browser. A key inside a system prompt can be talked out of the model (see <a href="#safety">Guardrails and safety</a>). Use a different key for each environment, give each key the least access that works, and practise replacing one before you have to.</p>
+<h3>Git never forgets</h3>
+<p>Someone commits a spreadsheet of real customers to test an import, then removes it in the next commit. The file is gone from the folder and still in the history, for everyone who ever clones the repo. The same holds for a committed <code>.env</code>. For a secret, GitHub's advice is to revoke or rotate it first, since rewriting history cannot reach other people's clones and forks (<a href="https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository">GitHub docs</a>). A customer's personal data cannot be rotated. It needs a history rewrite with <a href="https://github.com/newren/git-filter-repo">git-filter-repo</a>, a fresh clone for every teammate, and possibly a breach assessment with your lawyer.</p>
+<div class="try"><h3>Try it: look for personal data and secrets in your history</h3>
+<p>Run these on a copy of any repo you work on. They only read. The first count is data-like files ever added on any branch, including deleted ones. The second count is files tracked today with a suspicious name. The last command scans the full history for secrets with <a href="https://github.com/gitleaks/gitleaks">gitleaks</a>.</p>
+<pre><code class="lang-bash">git clone -q /path/to/repo /tmp/scan
+cd /tmp/scan
+git log --all --diff-filter=A --name-only --format= \
+  -- '*.pdf' '*.xlsx' '*.csv' '*.json' | sort -u | wc -l
+git ls-files | grep -ciE 'customer|export|backup|dump'
+gitleaks git -v</code></pre>
+<details><summary>Show what to do with the result</summary>
+<p>Open every file the two counts point to and ask one question: does it describe a real person? If yes, stop and talk to the person responsible for that data before you change anything. Then remove the file with git-filter-repo, replace every clone, and add a pre-commit hook (a script that runs before each commit and can stop it). If gitleaks finds a secret, replace the secret first and clean the history second. Use invented data for tests from now on.</p></details></div>
+<h3>Rate limits behind a proxy</h3>
+<p>A <b>rate limit</b> caps how many requests one caller may send in a time window. To count per caller you must know who is calling. In production your server sits behind a <b>reverse proxy</b>, a server that receives requests first and passes them on. Now every request arrives from the proxy's address. The real address is in the <code>X-Forwarded-For</code> header, which any client can also fake. So you believe that header only when the direct sender is a proxy you run. The file below also holds <code>safe_to_fetch</code>, which the next part, "Requests that fetch URLs", explains.</p>
+<pre><code class="lang-python"># edge.py: checks at the edge of your server. Standard library only.
+import ipaddress, socket
+from urllib.parse import urlsplit
+
+def client_ip(peer: str, forwarded_for: str, trusted: list[str]) -&gt; str:
+    """Who is really calling? Believe X-Forwarded-For only from a proxy you run."""
+    nets = [ipaddress.ip_network(t) for t in trusted]
+    is_trusted = lambda ip: any(ipaddress.ip_address(ip) in n for n in nets)
+    if not is_trusted(peer):
+        return peer                      # a stranger's header is just a claim
+    chain = [h.strip() for h in forwarded_for.split(",") if h.strip()]
+    while chain and is_trusted(chain[-1]):
+        chain.pop()                      # drop the proxies you run, from the right
+    return chain[-1] if chain else peer
+
+ALLOWED_HOSTS = {"letters.example.com"}               # invented name
+
+def safe_to_fetch(url: str, resolve=socket.getaddrinfo) -&gt; tuple[bool, str]:
+    """SSRF check: only https, only hosts you chose, and never an internal address."""
+    u = urlsplit(url)
+    if u.scheme != "https":
+        return False, "only https"
+    if u.hostname not in ALLOWED_HOSTS:
+        return False, "host not on the allow-list"
+    for *_, addr in resolve(u.hostname, 443):
+        if not ipaddress.ip_address(addr[0]).is_global:
+            return False, f"resolves to internal address {addr[0]}"
+    return True, "ok"
+
+if __name__ == "__main__":
+    xff = "1.2.3.4, 203.0.113.9"         # the attacker typed the first address
+    print("no proxy trusted :", client_ip("10.0.0.5", xff, []))
+    print("our proxy trusted:", client_ip("10.0.0.5", xff, ["10.0.0.0/8"]))
+    fake_dns = lambda host, port: [(0, 0, 0, "", ("169.254.169.254", port))]
+    for url, res in [("http://letters.example.com/a.pdf", socket.getaddrinfo),
+                     ("https://169.254.169.254/latest/meta-data", socket.getaddrinfo),
+                     ("https://letters.example.com/a.pdf", fake_dns)]:
+        print(url, "-&gt;", safe_to_fetch(url, res))</code></pre>
+<pre><code class="lang-text">no proxy trusted : 10.0.0.5
+our proxy trusted: 203.0.113.9
+http://letters.example.com/a.pdf -&gt; (False, 'only https')
+https://169.254.169.254/latest/meta-data -&gt; (False, 'host not on the allow-list')
+https://letters.example.com/a.pdf -&gt; (False, 'resolves to internal address 169.254.169.254')</code></pre>
+<p>The first two output lines show the difference. With no trusted proxy, everyone seems to come from <code>10.0.0.5</code> and shares one limit, so a single noisy caller uses it up for all. The opposite mistake, trusting the header from anyone, lets an attacker claim a new address on every request. Web servers have a switch for this. In Uvicorn it is <code>--forwarded-allow-ips</code> (<a href="https://uvicorn.dev/settings/">Uvicorn settings</a>). It trusts only the same machine unless you change it, so set it to your proxy's address when you deploy. For chat, also limit per account, since each request costs money (see <a href="#scale">Speed, scale and cost</a>).</p>
+<h3>Requests that fetch URLs</h3>
+<p>The last three output lines above belong to <code>safe_to_fetch</code>. "Paste a link to your letter" is a friendly feature, and so is an agent tool that reads web pages. Both make your server send a request to an address the user chose. In <b>SSRF</b>, server-side request forgery, the attacker chooses an address only your server can reach, such as the cloud metadata service at <code>169.254.169.254</code>, which can hand out credentials. The third test shows why checking the host name is not enough: an allowed name can resolve to an internal address. The <a href="https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html">OWASP cheat sheet</a> adds two more rules that this short function does not implement: switch off redirects, and connect to the exact address you validated.</p>
+<h3>Request size</h3>
+<p>A chat endpoint expects a few hundred characters. If nothing says so, it will accept 500 megabytes and parse it into memory. Limit size before parsing, in two places: at the proxy (nginx calls it <code>client_max_body_size</code>) and in the app, because some day the app will run without that proxy. In the app you can use <b>middleware</b>, code that sees every request before your handler does. ASGI, in the code below, is the standard interface between a Python web server and your app.</p>
+<pre><code class="lang-python"># edge.py, continued
+class BodyLimit:
+    """ASGI middleware: stop reading as soon as the body is too big."""
+    def __init__(self, app, max_bytes=64_000): self.app, self.max = app, max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        seen, too_big = 0, False
+        declared = int(dict(scope["headers"]).get(b"content-length", b"0"))
+
+        async def limited_receive():
+            nonlocal seen, too_big
+            msg = await receive()
+            seen += len(msg.get("body", b""))
+            if seen &gt; self.max:                  # more than the client declared
+                too_big = True
+                return {"type": "http.disconnect"}   # the app stops reading
+            return msg
+
+        async def guarded_send(msg):
+            if not too_big:
+                await send(msg)
+
+        if declared &lt;= self.max:       # an honest oversize is refused unread
+            try:
+                await self.app(scope, limited_receive, guarded_send)
+            except Exception:
+                if not too_big:
+                    raise
+            if not too_big:
+                return
+        await send({"type": "http.response.start", "status": 413, "headers": []})
+        await send({"type": "http.response.body", "body": b"Request body too large"})</code></pre>
+<p>Tested with a FastAPI app on a real Uvicorn server and a 1,000-byte limit, it gives status 200 for 500 bytes, 413 for 5,000 bytes with an honest length, and 413 for 5,000 bytes sent in chunks with no length at all. Add limits on message length and on the number of history items too. For file uploads, set the limit at the proxy as well: a framework may write the whole file to disk before your handler runs, so a check inside the handler comes too late to save the disk.</p>
+<h3>Supply chain</h3>
+<p>Your app runs every line of every package it installs, with your secrets in memory. The 2025 <a href="https://top10.owasp.org/2025/">OWASP Top 10</a> lists software supply chain failures third. Pin exact versions in a lock file, install with hash checking (<a href="https://pip.pypa.io/en/stable/topics/secure-installs/">pip's <code>--require-hashes</code></a>), scan for known vulnerabilities with <a href="https://github.com/pypa/pip-audit">pip-audit</a> in CI, and read what a new dependency does before adding it. Model files count: some formats can run code when loaded (see <a href="#own-models">Fine-tuning and running your own models</a>).</p>
+
+<h2>Common mistakes, and when lighter rules are enough</h2>
+<ul>
+<li><b>Treating the privacy policy as the work.</b> The policy describes the system. If the code does something else, the policy is false.</li>
+<li><b>Logging the request body "for now".</b> Debug logging written in week one is still there in year two.</li>
+<li><b>Calling redacted data anonymous.</b> If you can link it back to an account, it is personal data.</li>
+<li><b>Checking login and calling it access control.</b> The second lab starts with four leaks, all to a logged-in user.</li>
+<li><b>Deleting from the database only.</b> Run a canary test, and include the vector index.</li>
+<li><b>Using real user data in tests, demos and eval sets.</b> Invented data is free and cannot leak.</li>
+<li><b>Never trying your own security features.</b> Press "Log out on all devices", then use an old session. A button that only clears the local cookie looks finished and protects nobody.</li>
+</ul>
+<h3>When you would not use all of this</h3>
+<p>A chatbot over public documents with no accounts and no stored messages needs no consent gate and no redaction. It still needs size limits, rate limits, secret handling and dependency checks. A prototype on your laptop with invented data needs almost nothing, and the moment one real person's data goes in, it needs everything.</p>
+<p>Do not redact what the task requires. If the user asks for a letter to their doctor with their name on it, removing the name breaks the feature. There the answer is consent, a vendor contract and short retention. And do not write your own password hashing or encryption. Use well-tested libraries, and spend your effort on what only you can answer: whose data is this, where does it go, and is it really gone?</p>

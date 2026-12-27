@@ -1,0 +1,145 @@
+{
+ "parts": [
+  {
+   "id": "base",
+   "title": "Foundations",
+   "about": "What the job is, the Python you need, and how language models behave."
+  },
+  {
+   "id": "build",
+   "title": "Build",
+   "about": "Turn a model call into a useful product."
+  },
+  {
+   "id": "trust",
+   "title": "Trust",
+   "about": "Prove it works, keep people safe, protect their data."
+  },
+  {
+   "id": "run",
+   "title": "Run",
+   "about": "Survive failures, traffic and change."
+  },
+  {
+   "id": "do",
+   "title": "Make it real",
+   "about": "Add new kinds of input, build your own app, and get hired for it."
+  }
+ ],
+ "chapters": [
+  {
+   "num": 1,
+   "slug": "map",
+   "part": "base",
+   "title": "What an AI engineer builds"
+  },
+  {
+   "num": 2,
+   "slug": "python-async",
+   "part": "base",
+   "title": "Python, HTTP and async"
+  },
+  {
+   "num": 3,
+   "slug": "llms",
+   "part": "base",
+   "title": "How language models work"
+  },
+  {
+   "num": 4,
+   "slug": "model-apis",
+   "part": "build",
+   "title": "Calling models from code"
+  },
+  {
+   "num": 5,
+   "slug": "context",
+   "part": "build",
+   "title": "Prompts and context"
+  },
+  {
+   "num": 6,
+   "slug": "streaming",
+   "part": "build",
+   "title": "Streaming answers"
+  },
+  {
+   "num": 7,
+   "slug": "embeddings",
+   "part": "build",
+   "title": "Embeddings and vector search"
+  },
+  {
+   "num": 8,
+   "slug": "rag",
+   "part": "build",
+   "title": "RAG and hybrid search"
+  },
+  {
+   "num": 9,
+   "slug": "agents",
+   "part": "build",
+   "title": "Tools, agents and MCP"
+  },
+  {
+   "num": 10,
+   "slug": "evals",
+   "part": "trust",
+   "title": "Evals: proving it works"
+  },
+  {
+   "num": 11,
+   "slug": "safety",
+   "part": "trust",
+   "title": "Guardrails and safety"
+  },
+  {
+   "num": 12,
+   "slug": "privacy",
+   "part": "trust",
+   "title": "Privacy and security"
+  },
+  {
+   "num": 13,
+   "slug": "reliability",
+   "part": "run",
+   "title": "Timeouts, retries and fallbacks"
+  },
+  {
+   "num": 14,
+   "slug": "scale",
+   "part": "run",
+   "title": "Speed, scale and cost"
+  },
+  {
+   "num": 15,
+   "slug": "operate",
+   "part": "run",
+   "title": "CI, deployment and monitoring"
+  },
+  {
+   "num": 16,
+   "slug": "own-models",
+   "part": "run",
+   "title": "Fine-tuning and running your own models"
+  },
+  {
+   "num": 17,
+   "slug": "multimodal",
+   "part": "do",
+   "title": "Images, voice and documents"
+  },
+  {
+   "num": 18,
+   "slug": "project",
+   "part": "do",
+   "title": "Build a complete AI app"
+  },
+  {
+   "num": 19,
+   "slug": "career",
+   "part": "do",
+   "title": "Portfolio, interviews and what next"
+  }
+ ]
+}

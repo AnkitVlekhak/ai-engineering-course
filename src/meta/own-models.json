@@ -1,0 +1,265 @@
+{
+ "promise": "Know when training your own model is the right tool, and when it is an expensive detour. You will train a real classifier, catch a test that lies, and work out whether a GPU fits and pays.",
+ "minutes": 70,
+ "prereqs": [
+  "llms",
+  "embeddings",
+  "evals"
+ ],
+ "outcomes": [
+  "Choose between a better prompt, search, a small classifier and fine-tuning, and defend the choice",
+  "Train and test a text classifier from embeddings with a cut-off based on what mistakes cost",
+  "Find data leakage with a group split and a random label check",
+  "Explain LoRA, QLoRA, distillation and quantization, and what each one gives up",
+  "Calculate the memory a model needs for real users, and the volume where your own GPU beats an API",
+  "Version a model so that a missing or changed file stops the release"
+ ],
+ "quiz": [
+  {
+   "q": "A support bot keeps quoting last month's delivery fees. The tone is perfect. A colleague proposes fine-tuning on the new fee list. What do you do?",
+   "options": [
+    "Fine-tune, because the model must learn the new fees by heart",
+    "Fetch the current fee list and put it in the context of each request",
+    "Fine-tune with LoRA, because it is cheap enough to repeat monthly",
+    "Lower the temperature so that the model stops inventing the fees"
+   ],
+   "answer": 1,
+   "why": "The missing thing is a fact that changes, so give the model that fact at the moment of the question. LoRA is tempting because it is cheap, but each fee change would need a new training run and a new test, and the model could still mix up old and new numbers. Temperature changes the choice of words, not what the model knows."
+  },
+  {
+   "q": "You write 4 variants of each of 500 messages with a language model, shuffle all rows, and take 20% as the test. The classifier scores 99%. What is the best next step?",
+   "options": [
+    "Launch it, because 99% on 20% of the data is strong evidence",
+    "Train a larger model, to see if the last 1% can be reached",
+    "Collect 5,000 more variants, so that the test becomes larger",
+    "Split by original message, then train and score it once more"
+   ],
+   "answer": 3,
+   "why": "Variants of the same message sit on both sides, so the model can answer from memory. Splitting by original message removes that. More variants make the test larger but leak in the same way. The high number is a reason for suspicion, not for launch."
+  },
+  {
+   "q": "Your pipeline copies each message five times, then splits, trains and scores. You suspect a leak. Which check gives the clearest signal?",
+   "options": [
+    "Shuffle the original labels, rerun it all, and see if the score stays high",
+    "Train for twice as long, and see if the score rises further",
+    "Swap logistic regression for a neural network and compare",
+    "Remove half of the training rows and see if the score falls"
+   ],
+   "answer": 0,
+   "why": "With random labels there is nothing to learn, so an honest pipeline scores near guessing. A high score means that the test can be answered from memory. Shuffle before the copies are made, so that twins keep the same label, or the leak stays hidden. The other checks change the score for many ordinary reasons, so they do not point to a leak."
+  },
+  {
+   "q": "A fraud filter has 98% accuracy. Fraud is 2% of all payments. What does the 98% tell you?",
+   "options": [
+    "The filter finds nearly all fraud, with very few false alarms",
+    "The filter is well calibrated, so its scores can be trusted",
+    "Almost nothing: approving every payment would score the same",
+    "The cut-off is right, because accuracy is at its highest there"
+   ],
+   "answer": 2,
+   "why": "A filter that never raises an alarm is also right 98% of the time. Ask how much fraud was found and how many alarms were false. High accuracy looks like proof of the first option, but it cannot separate a good filter from one that does nothing."
+  },
+  {
+   "q": "A team retrains its spam classifier and keeps the old cut-off of 0.7. Test accuracy is similar. After release, alarms fall by half. What was the most likely mistake?",
+   "options": [
+    "The cut-off was fitted to the old model's scores and not checked again",
+    "The new model has fewer weights, so it sees fewer problems in general",
+    "Accuracy should have been measured on the training rows as well",
+    "A classifier must always use 0.5, which is the only correct cut-off"
+   ],
+   "answer": 0,
+   "why": "A new model can rank messages just as well and still give lower scores. Then 0.7 cuts in a different place. The cut-off belongs to one exact model and must travel with it. 0.5 is only a library default. The right value depends on the scores and on the cost of each mistake."
+  },
+  {
+   "q": "A model with 5 GB of weights runs well for you on a 24 GB GPU. With 20 users and long chats it slows down badly. What explains it best?",
+   "options": [
+    "The weights are loaded again for each user, which fills the memory",
+    "The API key check is slow when many users connect at the same time",
+    "Quantized weights grow back to 16 bits when the GPU becomes busy",
+    "Each running request holds its own cache, which grows with its length"
+   ],
+   "answer": 3,
+   "why": "The weights are loaded once and shared. The KV cache is separate for each request and grows with every token of context, so 20 long chats can need more memory than the model. The server then has to queue or recompute requests. Loading weights for each user sounds plausible, but servers do not do that."
+  },
+  {
+   "q": "A startup sends 5,000 short requests a day to a small, cheap API model. The founder wants a rented GPU to cut costs. What is the strongest reply?",
+   "options": [
+    "Good plan, because open models have no price per token at all",
+    "At this volume the GPU is mostly idle and costs far more than the API",
+    "Good plan, if the model is quantized so that it fits a cheaper GPU",
+    "It cannot work, because open models are never as good as an API model"
+   ],
+   "answer": 1,
+   "why": "A GPU is paid by the hour, busy or not. At 5,000 short requests a day the API bill is likely well under the rent, before any person is paid. No price per token is true and misleading. The last option is too strong: for a narrow task an open model can be good enough, but you must test it."
+  },
+  {
+   "q": "A photo app stores its 700 MB tagging model outside git. After a move to a new server the file is damaged. The app starts, logs one line, and gives every photo the tag 'other'. Which change helps most?",
+   "options": [
+    "Write the log line in capital letters so that people notice it",
+    "Commit the 700 MB file to git, so that it is always in the image",
+    "Check file hashes at start, and report not ready if they do not match",
+    "Add a step to the wiki that reminds people to compare file sizes"
+   ],
+   "answer": 2,
+   "why": "The system must stop itself from looking healthy without a required part. A hash check catches a missing, damaged or wrong file. Louder logs and wiki steps still depend on a person reading them. Putting the file in git makes the repository heavy, and still does not prove that the running server loaded the right one."
+  }
+ ],
+ "cards": [
+  {
+   "term": "Fine-tuning",
+   "def": "Continuing the training of an existing model on your examples, so its weights change. Good for habits and formats, poor for facts that change."
+  },
+  {
+   "term": "Logistic regression",
+   "def": "A small model that multiplies each input number by a learned weight, adds them up and turns the sum into a score from 0 to 1."
+  },
+  {
+   "term": "Training, validation, test",
+   "def": "Three separate groups of rows: one teaches, one helps you choose settings, one is opened at the end to estimate real use."
+  },
+  {
+   "term": "Data leakage",
+   "def": "Information reaches the model in training that it will not have in real use. The test score is then too good."
+  },
+  {
+   "term": "Group split",
+   "def": "Keeping all related rows, such as copies of one message or messages from one person, on the same side of the split."
+  },
+  {
+   "term": "Class imbalance",
+   "def": "One label is much more common than the other. Accuracy then looks high even for a model that finds nothing."
+  },
+  {
+   "term": "Threshold (cut-off)",
+   "def": "The score at which you act. It depends on the cost of each mistake and belongs to one exact model version."
+  },
+  {
+   "term": "Calibration",
+   "def": "Scores match reality: of all cases scored near 0.8, about 80% are positive."
+  },
+  {
+   "term": "LoRA",
+   "def": "Freezing the big weight tables and training two thin tables next to each one. The result is a small extra file."
+  },
+  {
+   "term": "QLoRA",
+   "def": "LoRA on top of a base model stored in 4 bits per weight, so that training fits on a smaller GPU."
+  },
+  {
+   "term": "Distillation",
+   "def": "Training a small model on the outputs of a large one. It copies a narrow skill, and the mistakes too."
+  },
+  {
+   "term": "Quantization",
+   "def": "Storing weights with fewer bits. This saves memory and rounds the numbers, so quality must be tested again."
+  },
+  {
+   "term": "KV cache",
+   "def": "The notes a model keeps about each token of a running request. It grows with context length and with the number of requests."
+  },
+  {
+   "term": "Model registry",
+   "def": "A place where each model version is stored unchanged, with its data, test results and cut-off, and a label for the live one."
+  }
+ ],
+ "links": [
+  {
+   "title": "Datasets: dividing the original dataset (Google ML Crash Course)",
+   "url": "https://developers.google.com/machine-learning/crash-course/overfitting/dividing-datasets",
+   "type": "course",
+   "level": "beginner",
+   "why": "A free short lesson on training, validation and test sets, with a warning about duplicates. Read it first if splits are new to you."
+  },
+  {
+   "title": "Common pitfalls (scikit-learn)",
+   "url": "https://scikit-learn.org/stable/common_pitfalls.html",
+   "type": "docs",
+   "level": "beginner",
+   "why": "Shows wrong and right code for data leakage side by side. Read it before you build a pipeline with several steps."
+  },
+  {
+   "title": "Tuning the decision threshold (scikit-learn)",
+   "url": "https://scikit-learn.org/stable/modules/classification_threshold.html",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "Why 0.5 is only a default, and the built-in tool to choose a better cut-off without leaking."
+  },
+  {
+   "title": "Probability calibration (scikit-learn)",
+   "url": "https://scikit-learn.org/stable/modules/calibration.html",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "How to check whether scores are real probabilities, and how to correct them. Use it when you show a percentage to people."
+  },
+  {
+   "title": "Is Fine-Tuning Still Valuable? (Hamel Husain)",
+   "url": "https://hamel.dev/blog/posts/fine_tuning_valuable.html",
+   "type": "article",
+   "level": "intermediate",
+   "why": "A practitioner's case for fine-tuning, with real product examples. A good balance to this chapter's warnings."
+  },
+  {
+   "title": "Deep Dive into LLMs like ChatGPT (Andrej Karpathy)",
+   "url": "https://www.youtube.com/watch?v=7xTGNNLPyMI",
+   "type": "video",
+   "level": "beginner",
+   "why": "A long free video on how language models are trained. Watch it if you want to see where fine-tuning sits in the whole process."
+  },
+  {
+   "title": "A smol course (Hugging Face)",
+   "url": "https://huggingface.co/learn/smol-course/unit0/1",
+   "type": "course",
+   "level": "intermediate",
+   "why": "A free course on fine-tuning small models with TRL. Take it when you are ready to run a real training job."
+  },
+  {
+   "title": "LoRA: Low-Rank Adaptation of Large Language Models",
+   "url": "https://arxiv.org/abs/2106.09685",
+   "type": "paper",
+   "level": "advanced",
+   "why": "The original paper. The first pages explain the idea clearly, and our small layer uses the same method."
+  },
+  {
+   "title": "QLoRA: Efficient Finetuning of Quantized LLMs",
+   "url": "https://arxiv.org/abs/2305.14314",
+   "type": "paper",
+   "level": "advanced",
+   "why": "How to train adapters on a 4-bit base model. Read it before you plan GPU memory for training."
+  },
+  {
+   "title": "Fine-Tuning or Retrieval? Comparing Knowledge Injection in LLMs",
+   "url": "https://arxiv.org/abs/2312.05934",
+   "type": "paper",
+   "level": "intermediate",
+   "why": "The evidence for using search when facts are missing. Useful when someone asks you to train the documents into the model."
+  },
+  {
+   "title": "Quantize tool (llama.cpp)",
+   "url": "https://github.com/ggml-org/llama.cpp/blob/master/tools/quantize/README.md",
+   "type": "repo",
+   "level": "intermediate",
+   "why": "Commands to convert and quantize a model, with a table of real bits per weight, sizes and speeds."
+  },
+  {
+   "title": "Optimization and tuning (vLLM)",
+   "url": "https://docs.vllm.ai/en/stable/configuration/optimization.html",
+   "type": "docs",
+   "level": "advanced",
+   "why": "What to change when requests get paused because GPU memory is full. Read it before a load test."
+  },
+  {
+   "title": "Ollama FAQ",
+   "url": "https://docs.ollama.com/faq",
+   "type": "docs",
+   "level": "beginner",
+   "why": "Default context, parallel requests, and how long models stay loaded. Read it when a local model forgets text or feels slow."
+  },
+  {
+   "title": "MLflow Model Registry",
+   "url": "https://mlflow.org/docs/latest/ml/model-registry/",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "Versions, aliases and tags in a ready-made tool. Look here when our small registry file is no longer enough."
+  }
+ ]
+}

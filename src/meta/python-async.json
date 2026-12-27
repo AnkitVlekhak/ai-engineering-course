@@ -1,0 +1,135 @@
+{
+  "promise": "Every AI product is Python code that waits on other servers. Learn the Python, HTTP and async you need to read such code, and why one blocking call can freeze every user at once.",
+  "minutes": 70,
+  "prereqs": ["map"],
+  "outcomes": [
+    "Read and write type hints, dataclasses and Pydantic models, and choose the right one for trusted and untrusted data",
+    "Make HTTP calls with httpx using one shared client, explicit timeouts and the right reaction to each status code",
+    "Build a small FastAPI service and say whether each function runs on the event loop or in a thread",
+    "Explain the event loop, and find blocking calls in async code by reading, by debug mode and by a heartbeat test",
+    "Run many calls together safely with TaskGroup, a Semaphore, a timeout and correct cancellation",
+    "Decide when async is the wrong tool and threads, processes or plain code are better"
+  ],
+  "quiz": [
+    {
+      "q": "A FastAPI service gets slow for all users whenever one user uploads a large PDF. The upload endpoint is async def and calls a pure-Python parser that takes 4 seconds. What is the most likely cause and fix?",
+      "options": [
+        "The server has too few threads, so raise the thread pool size from 40 to 200",
+        "The parser holds the event loop for 4 seconds, so move it to a process pool or worker",
+        "The upload is too large for JSON, so switch the endpoint to a streaming response",
+        "The parser is not awaited, so add await in front of the call to the parser"
+      ],
+      "answer": 1,
+      "why": "CPU work inside async def never reaches an await, so the single loop thread serves nobody else for 4 seconds. A process pool or worker takes it off the loop. More threads do not help, because this code is not running in the thread pool at all, and you cannot await a normal function."
+    },
+    {
+      "q": "The liveness endpoint /healthz returns a fixed JSON and touches no database. During a database slowdown it still times out. Which explanation fits?",
+      "options": [
+        "Another request is blocking the event loop, so the loop cannot run the health handler",
+        "The health check shares the database pool, so it waits for a free connection first",
+        "The container platform throttles health checks whenever the database is under load",
+        "FastAPI runs health checks last, after all the normal API requests have finished"
+      ],
+      "answer": 0,
+      "why": "Every handler, even a trivial one, needs the loop to run it. If any request is inside a blocking call on the loop, nothing else runs. The handler does not use the pool, which is exactly why the freeze is surprising."
+    },
+    {
+      "q": "You must call a blocking SDK (no async version) from an async def endpoint. The call waits on the network for about 2 seconds. What is the best first step?",
+      "options": [
+        "Wrap the call in asyncio.gather so that it runs beside the other tasks",
+        "Mark the SDK function with async def so that the loop can pause it",
+        "Run it with await asyncio.to_thread(...) and set the SDK's own timeout",
+        "Move it to a process pool, because threads cannot wait on the network"
+      ],
+      "answer": 2,
+      "why": "A worker thread waits while the loop stays free, and the SDK's own timeout matters because a thread cannot be cancelled from outside. gather and async def do not turn blocking code into non-blocking code. Threads are good at waiting; processes are for CPU work."
+    },
+    {
+      "q": "A batch job runs await asyncio.gather(*[embed(d) for d in docs]) over 5,000 documents. Most calls fail with status 429. What should you change first?",
+      "options": [
+        "Switch from gather to TaskGroup so that failed calls are cancelled sooner",
+        "Catch the 429 errors and immediately send each of the failed calls again",
+        "Raise the HTTP client timeout so the provider has more time to answer",
+        "Put an asyncio.Semaphore in front so only a few calls are out at once"
+      ],
+      "answer": 3,
+      "why": "429 means too many requests. gather started all 5,000 at once, so limit how many are in flight. Retrying at once adds to the flood, a longer timeout does nothing for an instant refusal, and TaskGroup would cancel the whole batch on the first failure."
+    },
+    {
+      "q": "Your endpoint has a 10 second budget and two model providers. The first provider sometimes hangs. Which timeout plan gives the backup a real chance?",
+      "options": [
+        "10 seconds for the first provider and 10 seconds for the backup provider",
+        "About 4 seconds for the first, then whatever is left for the backup",
+        "No timeout for the first, because a hang is rare and answers are costly",
+        "10 seconds around both calls together, with no limit on either single call"
+      ],
+      "answer": 1,
+      "why": "The first try must end while there is still budget for the second. If the first provider may use all 10 seconds, the backup is never tried. One timeout around both calls has the same problem, and 10 plus 10 breaks the budget."
+    },
+    {
+      "q": "A helper catches and ignores errors around an await. Someone widens the handler from Exception to BaseException. After that, request timeouts stop working. Why?",
+      "options": [
+        "Timeouts cancel the task with CancelledError, and the handler now swallows it",
+        "BaseException is slower to match, so the timeout fires after the reply is sent",
+        "The await inside a try block is not a place where the loop can switch tasks",
+        "Cancellation needs a TaskGroup, and a bare try block switches the group off"
+      ],
+      "answer": 0,
+      "why": "A timeout works by raising CancelledError inside the task at its await. CancelledError is a BaseException, so this handler eats it and the task carries on as if nothing happened. Catch it only to clean up, then raise again."
+    },
+    {
+      "q": "A request handler receives JSON from the browser and passes it through five functions as a dict. A typo in a key name causes a crash deep in the fifth one. What design would have caught it earliest?",
+      "options": [
+        "Add type hints of dict to all five functions and run the type checker",
+        "Convert the dict to a frozen dataclass inside the fifth function before use",
+        "Validate the JSON into a Pydantic model at the endpoint and pass that on",
+        "Wrap the fifth function in try and except and return status 500 with details"
+      ],
+      "answer": 2,
+      "why": "Pydantic checks the data once, at the edge, and rejects a missing required field with a 422 that names it. After that the code uses attributes, so an editor or type checker spots a misspelled name. A hint of dict says nothing about keys, and a dataclass does not validate at run time. Returning 500 with details hides a client error as a server error and may leak internals."
+    },
+    {
+      "q": "All tests for an endpoint pass: correct status, correct body. In production it still freezes the service under a slow database. What kind of test was missing?",
+      "options": [
+        "A test with more example users, so that more code paths are covered",
+        "A test that calls the real production database with realistic row counts",
+        "A test that repeats every request ten times and compares the answers",
+        "A test that measures how long the event loop stood still during a slow call"
+      ],
+      "answer": 3,
+      "why": "The answer was always right; the timing was wrong. Only a test that watches the loop, such as a heartbeat with a deliberately slow fake, can see blocking. More users or repeats check the same correct answers, and tests should not depend on a production database."
+    }
+  ],
+  "cards": [
+    {"term": "Type hint", "def": "A label on a parameter or return value that says what kind of data it is. Python does not check it at run time; editors and type checkers do."},
+    {"term": "Pydantic model", "def": "A class that checks and converts its fields when it is created. Use it for data that comes from outside, such as request bodies and model replies."},
+    {"term": "Context manager", "def": "An object used with with that guarantees a clean-up step runs when the block ends, even after an error."},
+    {"term": "Generator", "def": "A function that uses yield to hand out one item at a time and pauses between items, so nothing is made before it is needed."},
+    {"term": "Virtual environment", "def": "A private folder of installed packages for one project, so that projects cannot break each other's dependencies."},
+    {"term": "Status code", "def": "The three-digit verdict in an HTTP response. 2xx worked, 4xx is the caller's mistake, 5xx is the server's failure."},
+    {"term": "Event loop", "def": "The scheduler in asyncio. It runs one task at a time on one thread and switches only when a task waits at an await."},
+    {"term": "Coroutine", "def": "The object you get when you call an async def function. It does nothing until it is awaited or turned into a task; then it can pause and continue."},
+    {"term": "Blocking call", "def": "A call that makes the thread wait or compute for a long time without giving control back to the event loop. On the loop, it stops every request."},
+    {"term": "asyncio.to_thread", "def": "Runs a normal blocking function in a worker thread and lets you await the result, so the event loop stays free."},
+    {"term": "TaskGroup", "def": "A block that starts several tasks and waits for all of them. If one fails, it cancels the rest and raises an ExceptionGroup, so nothing is left running in the background."},
+    {"term": "Semaphore", "def": "A counter with a fixed number of places. It limits how many tasks may do something at the same time, such as calling one provider."},
+    {"term": "Cancellation", "def": "How asyncio stops a task: it raises CancelledError inside the task at its current await. Clean up, then raise it again."},
+    {"term": "GIL", "def": "The global interpreter lock: in standard Python only one thread runs Python code at a time. Threads help with waiting, not with CPU work."}
+  ],
+  "links": [
+    {"title": "FastAPI: Concurrency and async / await", "url": "https://fastapi.tiangolo.com/async/", "type": "docs", "level": "beginner", "why": "The friendliest explanation of waiting versus working, with the official rule for when to write def and when async def. Read it right after this chapter."},
+    {"title": "FastAPI tutorial: first steps", "url": "https://fastapi.tiangolo.com/tutorial/first-steps/", "type": "docs", "level": "beginner", "why": "Build and run your first endpoint in ten minutes, then follow the tutorial in order. Use it while you do the exercises."},
+    {"title": "import asyncio: Learn Python's AsyncIO #1, The Async Ecosystem (Łukasz Langa)", "url": "https://www.youtube.com/watch?v=Xbl7XjFYsN4", "type": "video", "level": "beginner", "why": "First episode of a free video series by a Python core developer. Watch it if you learn better by seeing code typed and explained."},
+    {"title": "Python docs: Coroutines and tasks", "url": "https://docs.python.org/3/library/asyncio-task.html", "type": "docs", "level": "intermediate", "why": "The reference for gather, TaskGroup, timeout, to_thread and cancellation. Come here when you need the exact behaviour of one function."},
+    {"title": "Python docs: Developing with asyncio", "url": "https://docs.python.org/3/library/asyncio-dev.html", "type": "docs", "level": "intermediate", "why": "Short page on debug mode, slow callback logging and why blocking code must stay off the loop. Read it before you debug your first freeze."},
+    {"title": "Python HOWTO: How asyncio works", "url": "https://docs.python.org/3/howto/asyncio.html", "type": "docs", "level": "advanced", "why": "Builds a tiny task class and its own sleep to show what await really does, including why awaiting a coroutine does not always give control back to the loop. Read it when the mental model feels shaky."},
+    {"title": "HTTPX: Timeouts", "url": "https://www.python-httpx.org/advanced/timeouts/", "type": "docs", "level": "beginner", "why": "Explains the four kinds of timeout (connect, read, write, pool) and the 5 second default. Read it before you write your first provider call."},
+    {"title": "HTTPX: Clients", "url": "https://www.python-httpx.org/advanced/clients/", "type": "docs", "level": "beginner", "why": "Why one shared client with a connection pool beats a new connection per request. Read it before your app makes its second provider call."},
+    {"title": "AnyIO: Working with threads", "url": "https://anyio.readthedocs.io/en/stable/threads.html", "type": "docs", "level": "advanced", "why": "The library under FastAPI's thread pool. Shows the default limit of 40 threads, how to change it, and what happens to a thread when its task is cancelled."},
+    {"title": "Pydantic: Models", "url": "https://pydantic.dev/docs/validation/latest/concepts/models/", "type": "docs", "level": "beginner", "why": "How validation, conversion, strict mode and error reports work. Read the first third now and keep the rest as reference."},
+    {"title": "FastAPI: Async tests", "url": "https://fastapi.tiangolo.com/advanced/async-tests/", "type": "docs", "level": "intermediate", "why": "The official pattern for calling your app from an async test with AsyncClient and ASGITransport, plus the note about start-up events."},
+    {"title": "pytest-asyncio: Concepts", "url": "https://pytest-asyncio.readthedocs.io/en/stable/concepts.html", "type": "docs", "level": "intermediate", "why": "Strict mode versus auto mode and how event loops are shared between tests. Read it when an async test is skipped or behaves oddly."},
+    {"title": "uv: Working on projects", "url": "https://docs.astral.sh/uv/guides/projects/", "type": "docs", "level": "beginner", "why": "Create a project, add dependencies and run code in its own environment. Follow it once to set up your practice folder."},
+    {"title": "MDN: HTTP response status codes", "url": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status", "type": "docs", "level": "beginner", "why": "A one-line meaning for every status code. Keep it open while you read logs."}
+  ]
+}

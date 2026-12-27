@@ -1,0 +1,441 @@
+<p>A home goods shop has a product called "Blackout curtains that keep a bedroom dark in the early morning". A customer types "The sun wakes me up at five". A keyword search finds nothing, because the two texts share no useful word. A person sees the link at once. To get that behaviour from code, you need a way to compare meanings, and the tool for it is called an <b>embedding</b>.</p>
+<p>An embedding is a list of numbers that a model produces from a piece of text, arranged so that texts with similar meanings get similar lists. Each list is also called a <b>vector</b>. Once meaning is a list of numbers, "find related text" becomes arithmetic, and arithmetic is something you can index, test and speed up.</p>
+
+<h2>A model turns each text into a point, and near points mean similar things</h2>
+<p>Picture every text as a point on a map. Questions about curtains sit in one area, questions about damp in another, refund questions far from both. A real embedding does the same thing on a map with hundreds of directions instead of two. The count of numbers in each vector is its number of <b>dimensions</b>. The model used in this chapter, <code>all-mpnet-base-v2</code>, gives 768 of them (<a href="https://huggingface.co/sentence-transformers/all-mpnet-base-v2">model card</a>, checked December 2026).</p>
+<p>No single dimension means "cold" or "sunlight". The model learned the whole arrangement from very many pairs of texts that belong together (the method behind this library is described in the <a href="https://arxiv.org/abs/1908.10084">Sentence-BERT paper</a>). Only the distances between points carry meaning.</p>
+<p>Search with embeddings has two phases. You embed your documents once, ahead of time. Then you embed each query as it arrives and look for the nearest document vectors.</p>
+<figure class="diagram"><svg viewBox="0 0 820 270" role="img" aria-label="Two paths into one vector index. Top path, done once: documents go into the embedding model, which produces one vector per document, stored in the index. Bottom path, on every request: the user's question goes into the same embedding model, produces a query vector, and the index returns the nearest documents.">
+<text x="14" y="22" class="d-title">Once, ahead of time</text>
+<rect class="d-box" x="14" y="36" width="150" height="62"/><text class="d-mid" x="89" y="72">Documents</text>
+<path class="d-line" marker-end="url(#arrow)" d="M164 67H244"/>
+<rect class="d-box d-msg" x="248" y="36" width="170" height="62"/><text class="d-mid" x="333" y="63">Embedding</text><text class="d-mid" x="333" y="83">model X</text>
+<path class="d-line" marker-end="url(#arrow)" d="M418 67H598"/><text class="d-mid d-small" x="508" y="56">one vector each</text>
+<rect class="d-box d-info" x="602" y="36" width="200" height="198"/><text class="d-mid d-title" x="702" y="120">Vector index</text><text class="d-mid d-small" x="702" y="146">vectors built by</text><text class="d-mid d-small" x="702" y="164">model X only</text>
+<text x="14" y="158" class="d-title">On every request</text>
+<rect class="d-box" x="14" y="172" width="150" height="62"/><text class="d-mid" x="89" y="208">Question</text>
+<path class="d-line" marker-end="url(#arrow)" d="M164 203H244"/>
+<rect class="d-box d-msg" x="248" y="172" width="170" height="62"/><text class="d-mid" x="333" y="199">Embedding</text><text class="d-mid" x="333" y="219">model X</text>
+<path class="d-line" marker-end="url(#arrow)" d="M418 203H598"/><text class="d-mid d-small" x="508" y="192">query vector</text>
+<path class="d-line d-dash" d="M333 98V172"/><text x="346" y="140" class="d-small">must be the same model</text>
+</svg><figcaption>Both paths must use the same model, with the same settings. A vector from model X and a vector from model Y are points on two unrelated maps.</figcaption></figure>
+<p>Here is the whole idea in runnable form. <code>sentence-transformers</code> is a Python library that runs embedding models on your own machine, so there is no API key and no per-call fee. The first run downloads the model (a few hundred megabytes). Install it with <code>pip install sentence-transformers</code>. The model outputs in this chapter come from version 5.7.0. Version 6.3.0 is the current release in December 2026.</p>
+<pre><code class="lang-python">from sentence_transformers import SentenceTransformer
+
+model = SentenceTransformer("sentence-transformers/all-mpnet-base-v2")
+docs = [
+    "Thick wool rug that keeps cold floors comfortable.",
+    "Blackout curtains that keep a bedroom dark in the early morning.",
+    "Dehumidifier for damp rooms with a musty smell.",
+    "Our refund policy allows returns within 30 days.",
+]
+query = "The sun wakes me up at five"
+
+doc_vecs = model.encode(docs, normalize_embeddings=True)   # once, at index time
+q = model.encode(query, normalize_embeddings=True)          # on every request
+print(doc_vecs.shape, doc_vecs.dtype)
+
+scores = doc_vecs @ q                 # one score per document (explained below)
+for i in scores.argsort()[::-1]:      # best first
+    print(f"{scores[i]:.3f}  {docs[i]}")</code></pre>
+<pre><code class="lang-text">(4, 768) float32
+0.393  Blackout curtains that keep a bedroom dark in the early morning.
+0.104  Thick wool rug that keeps cold floors comfortable.
+0.037  Dehumidifier for damp rooms with a musty smell.
+0.018  Our refund policy allows returns within 30 days.</code></pre>
+<p>The curtains win, although they share no important word with the question. Note two things. The scores are not percentages: 0.393 does not mean "39% relevant". And a search result is only a candidate. It tells you which text is closest, not that the text solves the problem.</p>
+<p>Dimensions have a price. Each number above takes 4 bytes, so one vector is 768 × 4 = 3,072 bytes. A million vectors need about 3 GB before any index. More dimensions can hold more detail, but they cost memory and time on every search. Some hosted models let you ask for shorter vectors. For example, OpenAI's <code>text-embedding-3</code> models take a <code>dimensions</code> setting (<a href="https://developers.openai.com/api/docs/guides/embeddings">embeddings guide</a>, checked December 2026; calling them needs a paid API key).</p>
+
+<h2>Cosine similarity asks whether two arrows point the same way</h2>
+<p>Think of a vector as an arrow from zero to its point. Two texts about the same thing give arrows that point in nearly the same direction. <b>Cosine similarity</b> measures that: it is 1 when two arrows point the same way, 0 when they are at a right angle, and -1 when they point opposite ways.</p>
+<p>You need two small operations. The <b>dot product</b> multiplies the vectors position by position and adds the results. The <b>length</b> of a vector is the square root of its dot product with itself. Cosine is the dot product divided by both lengths:</p>
+<pre><code class="lang-text">cosine(a, b) = dot(a, b) / (length(a) × length(b))</code></pre>
+<p>Do it by hand once, with three invented 3-number vectors. Let "too much morning light" be <code>[2, 1, 0]</code>, an article on curtains <code>[4, 2, 0]</code>, and "what helps with damp" <code>[0, 1, 2]</code>.</p>
+<table><thead><tr><th>Step</th><th>light and curtain article</th><th>light and damp</th></tr></thead><tbody>
+<tr><td>Dot product</td><td>2×4 + 1×2 + 0×0 = 10</td><td>2×0 + 1×1 + 0×2 = 1</td></tr>
+<tr><td>Lengths</td><td>√5 = 2.236 and √20 = 4.472</td><td>√5 and √5</td></tr>
+<tr><td>Cosine</td><td>10 / (2.236 × 4.472) = 1.0</td><td>1 / 5 = 0.2</td></tr>
+</tbody></table>
+<p>The article's arrow is twice as long as the question's arrow, but points exactly the same way, so the cosine is 1. (An arrow's length is not the number of words in the text.) Cosine ignores length on purpose. Raw dot product does not: it rewards a long arrow for being long.</p>
+<p>If you scale every vector to length 1 first (called <b>normalising</b>), the divisor becomes 1 and cosine equals the plain dot product. That is why the code above passed <code>normalize_embeddings=True</code> and scored with <code>@</code>, NumPy's symbol for this multiplication.</p>
+<pre><code class="lang-python">import numpy as np
+
+light   = np.array([2.0, 1.0, 0.0])
+curtain = np.array([4.0, 2.0, 0.0])
+damp    = np.array([0.0, 1.0, 2.0])
+
+def cosine(a, b):
+    return a @ b / (np.linalg.norm(a) * np.linalg.norm(b))   # norm = length
+
+unit = lambda v: v / np.linalg.norm(v)
+
+print("dot(light, curtain) =", light @ curtain)
+print("cos(light, curtain) =", round(cosine(light, curtain), 3))
+print("cos(light, damp)    =", round(cosine(light, damp), 3))
+print("dot of unit vectors =", round(unit(light) @ unit(damp), 3))</code></pre>
+<pre><code class="lang-text">dot(light, curtain) = 10.0
+cos(light, curtain) = 1.0
+cos(light, damp)    = 0.2
+dot of unit vectors = 0.2</code></pre>
+<p>You will also meet <b>Euclidean distance</b>, the straight-line gap between two arrow tips, where smaller is closer. On unit vectors it ranks results in the same order as cosine. Use whichever score the model's card names, and set your database to the same one.</p>
+<div class="lab" data-lab="embeddings-playground" data-title="Move the query and watch the ranking" data-goal="Find a place where cosine and dot product disagree. Then point the query where nothing is close and see what still comes first."></div>
+
+<h2>A high score means "similar wording and topic", not "correct"</h2>
+<p>An embedding model compresses a whole text into one point. Something must be lost, and what is often lost is a detail that changes the answer: a negation (a word such as "not"), a number, or one name. These are real scores from the same model.</p>
+<pre><code class="lang-python">from sentence_transformers import SentenceTransformer
+model = SentenceTransformer("sentence-transformers/all-mpnet-base-v2")
+pairs = [
+    ("Why is my flat always cold?", "What causes a chilly apartment?"),
+    ("The heater is safe to use", "The heater is not safe to use"),
+    ("Can this hook hold 5 kg?", "Can this hook hold 50 kg?"),
+    ("Is this rug safe for babies?", "Is this rug safe for pets?"),
+    ("Why is my flat always cold?", "What is your refund policy?"),
+]
+for a, b in pairs:
+    va, vb = model.encode([a, b], normalize_embeddings=True)
+    print(f"{va @ vb:.3f}  {a}  |  {b}")</code></pre>
+<pre><code class="lang-text">0.789  Why is my flat always cold?  |  What causes a chilly apartment?
+0.915  The heater is safe to use  |  The heater is not safe to use
+0.874  Can this hook hold 5 kg?  |  Can this hook hold 50 kg?
+0.724  Is this rug safe for babies?  |  Is this rug safe for pets?
+0.081  Why is my flat always cold?  |  What is your refund policy?</code></pre>
+<p>Read the first three lines together. The true paraphrase scores lowest. The opposite statement scores highest. A load ten times heavier also beats the paraphrase. The model is good at "same subject" and weak at "same claim".</p>
+<div class="warn"><p><b>Never let similarity alone decide that two questions have the same answer when a mistake could hurt someone.</b> Use it to find candidates. Let something that reads the exact words decide: a rule that compares numbers and negations, a second model that reads both texts together, or a person.</p></div>
+<h3>A ranking always has a winner, so you need a floor</h3>
+<p>Search returns the nearest documents even when none is any good. A <b>threshold</b> is a minimum score below which you say "I found nothing". You cannot copy one from a blog post, because every model spreads its scores differently. The authors of <code>multilingual-e5-base</code>, for instance, say its cosine scores mostly fall between 0.7 and 1.0 (<a href="https://huggingface.co/intfloat/multilingual-e5-base">model card</a>), so 0.7 there is a poor match.</p>
+<p>Choose it from labelled examples: queries paired with documents, each marked good or not. Include hard cases, where the document shares the topic but does not answer the question.</p>
+<pre><code class="lang-python">import numpy as np
+from sentence_transformers import SentenceTransformer
+model = SentenceTransformer("sentence-transformers/all-mpnet-base-v2")
+
+curtain = "Blackout curtains for light sleepers."
+rug = "Thick wool rug that keeps cold floors comfortable."
+dry = "Dehumidifier for damp rooms with a musty smell."
+hook = "Steel wall hook for coats and heavy bags."
+ret = "Our refund policy allows returns within 30 days."
+pairs = [  # (query, document, is it a good match?)  Invented. Use hundreds of real ones.
+    ("sunlight wakes me up too early", curtain, True),
+    ("my feet freeze in the living room", rug, True),
+    ("there is mould in my bathroom", dry, True),
+    ("somewhere to hang my jacket", hook, True), ("can i send it back", ret, True),
+    ("how do I reset my password", curtain, False),
+    ("who won the cricket match", hook, False),
+    ("is this safe for babies", ret, False), ("my knee hurts when I run", dry, False),
+    ("best phone under 20000", rug, False),
+    ("can I wash blackout curtains at 60 degrees", curtain, False),   # hard: right topic, no answer
+    ("is the wool rug safe with underfloor heating", rug, False),     # hard
+]
+q = model.encode([p[0] for p in pairs], normalize_embeddings=True)
+d = model.encode([p[1] for p in pairs], normalize_embeddings=True)
+scores = (q * d).sum(axis=1)                      # cosine of each pair
+good = np.array([p[2] for p in pairs])
+print("lowest good score :", round(float(scores[good].min()), 2))
+print("highest bad score :", round(float(scores[~good].max()), 2))
+for t in (0.3, 0.4, 0.5):
+    yes = scores >= t
+    missed, let_in = (good &amp; ~yes).sum(), (~good &amp; yes).sum()
+    print(f"threshold {t}: missed {missed} good, let in {let_in} bad")</code></pre>
+<pre><code class="lang-text">lowest good score : 0.37
+highest bad score : 0.5
+threshold 0.3: missed 0 good, let in 2 bad
+threshold 0.4: missed 3 good, let in 1 bad
+threshold 0.5: missed 4 good, let in 1 bad</code></pre>
+<p>The worst wrong pair scores higher than the weakest right pair, so no threshold separates them. This is normal. The easy wrong pairs are cut off cleanly, and the hard ones are not. A threshold removes nonsense. It cannot check that a document answers the question. Decide which error costs more, pick the number, and record it next to the model name.</p>
+
+<h2>The model may read only the start, and may not read your user's language</h2>
+<h3>Text past the limit is dropped without an error</h3>
+<p>Almost every embedding model has a <b>maximum input length</b>, counted in <b>tokens</b> (the word pieces the model reads, see <a href="#llms">How language models work</a>). Sentence Transformers cuts longer input to the first <code>model.max_seq_length</code> tokens (<a href="https://sbert.net/examples/sentence_transformer/applications/computing-embeddings/README.html">docs</a>). For this model the limit is 384. The cut is called <b>truncation</b>.</p>
+<figure class="diagram"><svg viewBox="0 0 800 190" role="img" aria-label="A long document drawn as a bar of 698 tokens. The first 384 tokens are read by the model and become the vector. The remaining 314 tokens, which include a safety warning at the very end, are thrown away and have no effect on the vector.">
+<text x="14" y="24" class="d-title">One document, 698 tokens</text>
+<rect class="d-box d-ok" x="14" y="40" width="425" height="60"/><text class="d-mid" x="226" y="66">Tokens 1 to 384: read</text><text class="d-mid d-small" x="226" y="88">packaging and shipping text</text>
+<rect class="d-box d-bad d-dash" x="439" y="40" width="347" height="60"/><text class="d-mid" x="585" y="66">Tokens 385 to 698: dropped</text><text class="d-mid d-small" x="585" y="88">never reaches the model</text>
+<rect class="d-box d-msg" x="716" y="46" width="64" height="48"/><text class="d-mid d-small" x="748" y="74">warning</text>
+<path class="d-line" marker-end="url(#arrow)" d="M226 100V138"/>
+<rect class="d-box d-info" x="126" y="142" width="200" height="40"/><text class="d-mid" x="226" y="167">the document's vector</text>
+<text x="452" y="140">The warning changes nothing</text><text x="452" y="162">in the vector. No error is raised.</text>
+</svg><figcaption>Whatever sits after the limit cannot be found by meaning search. In product and policy documents, warnings often sit at the end.</figcaption></figure>
+<pre><code class="lang-python">from sentence_transformers import SentenceTransformer
+model = SentenceTransformer("sentence-transformers/all-mpnet-base-v2")
+print("max_seq_length:", model.max_seq_length)
+
+filler = ("This product is made in a certified facility "
+          "and shipped in recyclable packaging. ") * 40
+fact = "Never mix this cleaner with bleach. The gas it makes is dangerous."
+long_doc = filler + fact
+print("tokens:", len(model.tokenizer(long_doc)["input_ids"]))
+
+a, b = model.encode([long_doc, filler], normalize_embeddings=True)
+print("cosine(with warning, without warning):", round(float(a @ b), 4))
+q = model.encode("can I use it with bleach", normalize_embeddings=True)
+print("query vs whole document:     ", round(float(q @ a), 3))
+f = model.encode(fact, normalize_embeddings=True)
+print("query vs the warning alone:  ", round(float(q @ f), 3))</code></pre>
+<pre><code class="lang-text">max_seq_length: 384
+tokens: 698
+cosine(with warning, without warning): 1.0
+query vs whole document:      0.09
+query vs the warning alone:   0.802</code></pre>
+<p>The library prints a tokenizer message about length when you count the tokens yourself. <code>encode</code> gives no warning. The fix is to split long documents into <b>chunks</b> that each fit, and embed every chunk. How to split well belongs to <a href="#rag">RAG and hybrid search</a>. The habit to keep from here: count tokens before you embed, and fail the build if anything is over.</p>
+<h3>An English model is close to blind in Hindi</h3>
+<p>The model card for <code>all-mpnet-base-v2</code> lists English only. The library will still accept Hindi and return 768 confident numbers. Compare it with a multilingual model, using three English documents and one question written three ways.</p>
+<pre><code class="lang-python">from sentence_transformers import SentenceTransformer
+docs = ["Thick wool rug that keeps cold floors comfortable.",
+        "Blackout curtains for light sleepers.",
+        "Our refund policy allows returns within 30 days."]
+queries = {"English": "My floor is very cold",
+           "Hindi": "मेरा फर्श बहुत ठंडा है",
+           "Hinglish": "mera farsh bahut thanda hai"}
+for name in ["sentence-transformers/all-mpnet-base-v2",
+             "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"]:
+    model = SentenceTransformer(name)
+    d = model.encode(docs, normalize_embeddings=True)
+    print(name.split("/")[1])
+    for lang, q in queries.items():
+        s = d @ model.encode(q, normalize_embeddings=True)
+        print(f"  {lang:9s} rug {s[0]:.2f}  curtains {s[1]:.2f}  refund {s[2]:.2f}")</code></pre>
+<pre><code class="lang-text">all-mpnet-base-v2
+  English   rug 0.50  curtains 0.16  refund 0.04
+  Hindi     rug 0.09  curtains 0.03  refund 0.02
+  Hinglish  rug 0.08  curtains 0.08  refund 0.02
+paraphrase-multilingual-MiniLM-L12-v2
+  English   rug 0.48  curtains 0.19  refund -0.11
+  Hindi     rug 0.45  curtains 0.13  refund -0.13
+  Hinglish  rug 0.09  curtains 0.12  refund -0.04</code></pre>
+<p>The multilingual model handles Hindi in Devanagari script as well as English. Both models fail on Hinglish, which is Hindi typed in Latin letters, and many users type exactly that. "Multilingual" on a model card is a claim to test with your users' real spelling, not a guarantee. Options include another model, translating the query first, or keeping a keyword list for common words.</p>
+<h3>Pick a model with your own questions</h3>
+<p>The <a href="https://huggingface.co/spaces/mteb/leaderboard">MTEB leaderboard</a> compares embedding models across many public tasks (<a href="https://arxiv.org/abs/2210.07316">paper</a>). Use it to make a shortlist. Then check four things for each candidate: your languages, the maximum length, the size and speed on your hardware, and the licence. Also read how it wants to be called. Some models were trained with a different prefix or method for queries and for documents. The e5 models want <code>query: </code> and <code>passage: </code> in front of the text, and Sentence Transformers has <code>encode_query</code> and <code>encode_document</code> for models that define such prompts (<a href="https://sbert.net/examples/sentence_transformer/applications/semantic-search/README.html">semantic search docs</a>). Forgetting this raises no error. Results only get worse.</p>
+
+<h2>Exact search is one line, and approximate search trades some truth for speed</h2>
+<p>To find the best matches exactly, score every document and keep the top ones. With unit vectors in a NumPy array, that is a single multiplication.</p>
+<pre><code class="lang-python">import time
+import numpy as np
+
+rng = np.random.default_rng(0)
+dim = 768
+q = rng.standard_normal(dim, dtype=np.float32)
+q /= np.linalg.norm(q)
+
+for n in (1_000, 10_000, 100_000):
+    docs = rng.standard_normal((n, dim), dtype=np.float32)
+    docs /= np.linalg.norm(docs, axis=1, keepdims=True)   # unit length, once
+
+    t = time.perf_counter()
+    for _ in range(20):
+        scores = docs @ q                                  # every cosine at once
+        top = np.argpartition(scores, -5)[-5:]             # best 5, unordered
+        top = top[np.argsort(scores[top])[::-1]]           # order those 5
+    ms = (time.perf_counter() - t) / 20 * 1000
+    print(f"{n:&gt;7,} vectors  {docs.nbytes / 1e6:4.0f} MB  exact top-5 in {ms:5.2f} ms")</code></pre>
+<pre><code class="lang-text">  1,000 vectors     3 MB  exact top-5 in  0.07 ms
+ 10,000 vectors    31 MB  exact top-5 in  0.58 ms
+100,000 vectors   307 MB  exact top-5 in  6.34 ms</code></pre>
+<p>Those times are from one laptop and yours will differ, but the shape holds: ten times the data, about ten times the work. For a few thousand documents, the search is the cheap part: embedding one query with this model on the same laptop's CPU took 20 to 30 ms. You do not need a database for that.</p>
+<p>At millions of vectors, or at many searches per second, checking everything gets expensive. <b>Approximate nearest neighbour</b> search (ANN) looks at a small share of the vectors and accepts that it will sometimes miss a true match. Its quality measure is <b>recall</b>: of the true top 10, how many did it return? This is written recall@10.</p>
+<h3>HNSW walks a graph from far to near</h3>
+<p>The most common ANN method is <b>HNSW</b>, Hierarchical Navigable Small World graphs (<a href="https://arxiv.org/abs/1603.09320">Malkov and Yashunin</a>). Each vector is linked to some of its neighbours. A few vectors also appear in sparser upper layers, chosen at random. A search starts at the top, where each hop covers a long distance, moves to whichever neighbour is closest to the query, and drops a layer when no neighbour is closer. At the bottom it keeps a shortlist of the best candidates and explores around them.</p>
+<figure class="diagram"><svg viewBox="0 0 800 324" role="img" aria-label="Three layers of the same collection. The top layer has three points with long links. The middle layer has six points. The bottom layer has every point with short links. A search path enters at the top, hops right, drops a layer, hops again, drops to the bottom and ends next to the query.">
+<text x="14" y="58" class="d-title">Layer 2</text><text x="14" y="78" class="d-small">few points</text>
+<text x="14" y="158" class="d-title">Layer 1</text><text x="14" y="178" class="d-small">more points</text>
+<text x="14" y="258" class="d-title">Layer 0</text><text x="14" y="278" class="d-small">every point</text>
+<path class="d-line" style="stroke:var(--rule)" d="M150 60H400H730M150 160H260L400 160L520 160L640 160H730M150 260H205H260H330H400H460H520H580H640H690H730"/>
+<path class="d-line d-dash" style="stroke:var(--rule)" d="M150 60V260M400 60V260M730 60V260M260 160V260M520 160V260M640 160V260"/>
+<path class="d-line msg" style="stroke-width:6" d="M150 60H400V160H520V260H580"/>
+<g><rect class="d-box" x="141" y="51" width="18" height="18"/><rect class="d-box" x="391" y="51" width="18" height="18"/><rect class="d-box" x="721" y="51" width="18" height="18"/>
+<rect class="d-box" x="141" y="151" width="18" height="18"/><rect class="d-box" x="251" y="151" width="18" height="18"/><rect class="d-box" x="391" y="151" width="18" height="18"/><rect class="d-box" x="511" y="151" width="18" height="18"/><rect class="d-box" x="631" y="151" width="18" height="18"/><rect class="d-box" x="721" y="151" width="18" height="18"/>
+<rect class="d-box" x="141" y="251" width="18" height="18"/><rect class="d-box" x="196" y="251" width="18" height="18"/><rect class="d-box" x="251" y="251" width="18" height="18"/><rect class="d-box" x="321" y="251" width="18" height="18"/><rect class="d-box" x="391" y="251" width="18" height="18"/><rect class="d-box" x="451" y="251" width="18" height="18"/><rect class="d-box" x="511" y="251" width="18" height="18"/><rect class="d-box d-ok" x="571" y="251" width="18" height="18"/><rect class="d-box" x="631" y="251" width="18" height="18"/><rect class="d-box" x="681" y="251" width="18" height="18"/><rect class="d-box" x="721" y="251" width="18" height="18"/></g>
+
+<text x="150" y="38" class="d-mid d-small">start here</text><text x="240" y="48" class="d-small">long hop</text><text x="412" y="116" class="d-small">drop a layer</text><text x="430" y="150" class="d-small">shorter hop</text>
+<path class="d-line" marker-end="url(#arrow)" d="M580 296V274"/><text x="580" y="314" class="d-mid">nearest to the query</text>
+</svg><figcaption>Upper layers cross the collection in a few hops. The bottom layer does the careful work.</figcaption></figure>
+<p>Three settings control it (<a href="https://github.com/nmslib/hnswlib/blob/master/ALGO_PARAMS.md">hnswlib's parameter notes</a>).</p>
+<table><thead><tr><th>Setting</th><th>What it changes</th><th>What you pay</th></tr></thead><tbody>
+<tr><td><code>M</code></td><td>Links kept per vector. More links, better recall.</td><td>Memory, and a rebuild to change it.</td></tr>
+<tr><td><code>ef_construction</code></td><td>Effort spent choosing links while building.</td><td>Build and insert time.</td></tr>
+<tr><td><code>ef</code> (also <code>ef_search</code>)</td><td>Size of the shortlist during a search.</td><td>Query time. You can change it per query.</td></tr>
+</tbody></table>
+<div class="lab" data-lab="embeddings-hnsw" data-title="Trade recall for speed in a real HNSW index" data-goal="Lower ef until results go missing. Then shrink the collection and ask whether the index is worth having."></div>
+<p>With a real library the shape is the same. This uses <code>hnswlib</code> (<code>pip install hnswlib</code>) on 100,000 invented clustered vectors and 500 queries, searching on one thread. Recall changes a little from run to run, because the index is built on several threads. The times depend on your machine.</p>
+<pre><code class="lang-python">import time
+import numpy as np
+import hnswlib
+
+rng = np.random.default_rng(0)
+n, dim, k = 100_000, 128, 10
+centres = rng.standard_normal((200, dim), dtype=np.float32)   # invented clusters
+
+def make(m):
+    x = centres[rng.integers(0, 200, m)]                  # pick a cluster
+    x = x + 0.6 * rng.standard_normal((m, dim), dtype=np.float32)
+    return x / np.linalg.norm(x, axis=1, keepdims=True)
+
+docs, queries = make(n), make(500)
+truth = np.argsort(-(queries @ docs.T), axis=1)[:, :k]        # the exact answer
+
+index = hnswlib.Index(space="cosine", dim=dim)
+index.init_index(max_elements=n, M=16, ef_construction=100, random_seed=1)
+index.add_items(docs)
+index.set_num_threads(1)
+
+for ef in (10, 20, 40, 100):
+    index.set_ef(ef)
+    t = time.perf_counter()
+    found, _ = index.knn_query(queries, k=k)
+    ms = (time.perf_counter() - t) / len(queries) * 1000
+    recall = np.mean([len(set(f) &amp; set(tr)) / k for f, tr in zip(found, truth)])
+    print(f"ef={ef:&lt;4} {ms:.3f} ms per query, recall@10 {recall:.3f}")</code></pre>
+<pre><code class="lang-text">ef=10   0.040 ms per query, recall@10 0.765
+ef=20   0.058 ms per query, recall@10 0.906
+ef=40   0.086 ms per query, recall@10 0.977
+ef=100  0.109 ms per query, recall@10 0.999</code></pre>
+<p>At <code>ef=10</code> almost one true match in four never comes back, and the result looks perfectly normal. That is the production lesson: recall is invisible unless you measure it. Keep a few hundred real queries, compute the exact top 10 for them offline, and compare your index against it after every change of data, settings or version.</p>
+
+<h2>Start with an array, then Postgres, then a vector database when you have a reason</h2>
+<p>A <b>vector database</b> stores vectors with their data, builds ANN indexes, filters, and serves many clients. It is one more service to run, secure and back up. Choose by what you need, not by what is popular.</p>
+<table><thead><tr><th>Option</th><th>Good fit</th><th>Watch out for</th></tr></thead><tbody>
+<tr><td>NumPy array in memory</td><td>Up to tens of thousands of vectors that rarely change.</td><td>Each process holds its own copy. You handle saving and updates.</td></tr>
+<tr><td>Postgres with <a href="https://github.com/pgvector/pgvector">pgvector</a></td><td>You already run Postgres. Vectors sit next to users and permissions, with transactions, joins and one backup.</td><td>Index memory and build time compete with your main database.</td></tr>
+<tr><td>A vector database such as <a href="https://qdrant.tech/documentation/manage-data/indexing/">Qdrant</a></td><td>Very large or fast-changing collections, heavy filtering, search scaled apart from the main database.</td><td>A second copy of your data to keep in step, including deletions.</td></tr>
+<tr><td>A library such as <a href="https://github.com/facebookresearch/faiss/wiki/Guidelines-to-choose-an-index">FAISS</a> or hnswlib</td><td>You want the index inside your own program.</td><td>No server, permissions or backup. You build those.</td></tr>
+</tbody></table>
+<p>pgvector searches exactly by default, with perfect recall, and you add an HNSW index when you need speed. Its defaults are <code>m = 16</code>, <code>ef_construction = 64</code> and <code>hnsw.ef_search = 40</code>, and plain <code>vector</code> columns can be indexed up to 2,000 dimensions (<a href="https://github.com/pgvector/pgvector">pgvector README</a>, checked December 2026). The SQL below needs a Postgres server with the extension. It was run on Postgres 16 with pgvector 1.0.0. <code>&lt;=&gt;</code> is cosine <i>distance</i>, which is 1 minus cosine similarity, so smaller is better. <code>$1</code>, <code>$2</code> and <code>$3</code> are placeholders for the query vector, the user id and the model name, which your code passes in.</p>
+<pre><code class="lang-sql">CREATE EXTENSION vector;
+CREATE TABLE chunks (
+  id bigserial PRIMARY KEY,
+  user_id bigint,                 -- NULL means public
+  body text NOT NULL,
+  model text NOT NULL,            -- which model made this vector
+  embedding vector(768) NOT NULL
+);
+CREATE INDEX ON chunks USING hnsw (embedding vector_cosine_ops);
+
+SELECT id, body, 1 - (embedding &lt;=&gt; $1) AS similarity
+FROM chunks
+WHERE (user_id IS NULL OR user_id = $2)     -- the metadata filter
+  AND model = $3
+ORDER BY embedding &lt;=&gt; $1                  -- ascending distance can use the index
+LIMIT 5;</code></pre>
+<h3>Filters are where approximate search surprises people</h3>
+<p><b>Metadata</b> means the ordinary facts stored beside each vector: owner, language, date, in stock or not. A real query almost always filters on them. The order of filtering and searching matters.</p>
+<pre><code class="lang-python">import numpy as np
+rng = np.random.default_rng(3)
+n, dim, k = 10_000, 64, 5
+vecs = rng.standard_normal((n, dim), dtype=np.float32)
+vecs /= np.linalg.norm(vecs, axis=1, keepdims=True)
+in_stock = rng.random(n) &lt; 0.02          # only 2% of products are in stock
+q = vecs[0] + 0.5 * rng.standard_normal(dim, dtype=np.float32)
+scores = vecs @ (q / np.linalg.norm(q))
+
+top = np.argsort(-scores)[:k]            # post-filter: search, then filter
+post = [i for i in top if in_stock[i]]
+ids = np.flatnonzero(in_stock)           # pre-filter: filter, then search
+pre = ids[np.argsort(-scores[ids])[:k]]
+print("post-filter returned", len(post), "of", k)
+print("pre-filter returned ", len(pre), "of", k, "after scoring", len(ids), "vectors")</code></pre>
+<pre><code class="lang-text">post-filter returned 0 of 5
+pre-filter returned  5 of 5 after scoring 217 vectors</code></pre>
+<p>Filtering after the search returned nothing, although 217 products qualify. An ANN index has the same problem, because it collects a shortlist first. Databases have answers. Qdrant adds graph links that respect indexed metadata (create those payload indexes before loading data) and switches to a full scan when a filter matches little (<a href="https://qdrant.tech/documentation/manage-data/indexing/">indexing docs</a>). pgvector 1.0, released in December 2026, keeps scanning the HNSW index until enough rows pass or a limit is reached; version 0.8 has the same feature, but you must switch it on with <code>hnsw.iterative_scan</code> (<a href="https://github.com/pgvector/pgvector/blob/master/CHANGELOG.md">changelog</a>). A normal index on the filter column also helps.</p>
+<div class="warn"><p><b>A permission filter belongs inside the query, never after it.</b> Filtering by owner in your Python code, after the search, can return too little, and one forgotten line shows one user another user's text. See <a href="#privacy">Privacy and security</a>.</p></div>
+
+<h2>An index belongs to one model, so version it like a database schema</h2>
+<p>Say you upgrade to a better model next month. New queries now land on the new model's map, while stored vectors are still on the old one. If the sizes differ, you get an error. If the sizes match, you get no error at all, just scores that mean nothing.</p>
+<p>So treat these as one unit: model name and revision, text prefixes, chunking rule, normalisation, distance and the source data. Change any of them and you build a new index. Put a fingerprint of all of them (a short hash, which changes when any input changes) in the index name. Build the new index beside the old one, run your recall and quality questions against it, then switch. Keep the old one until you are sure. Qdrant has <b>aliases</b>, extra names for a collection that can be repointed in one atomic step (all at once, never half done) (<a href="https://qdrant.tech/documentation/manage-data/collections/">collections docs</a>).</p>
+<pre><code class="lang-python">import hashlib, json
+
+def index_version(model, revision, chunking, prefix, corpus):
+    recipe = json.dumps([model, revision, chunking, prefix, sorted(corpus)])
+    return "docs_" + hashlib.sha256(recipe.encode()).hexdigest()[:12]
+
+corpus = ["Choosing curtains", "Dealing with damp"]     # invented
+print(index_version("model-a", "rev1", "chunk-300", "", corpus))
+print(index_version("model-b", "rev1", "chunk-300", "", corpus))</code></pre>
+<pre><code class="lang-text">docs_4257bd6ee777
+docs_94af02a9b274</code></pre>
+<div class="repo"><h3>Example: a shop where every search is a "100% match"</h3><p>Imagine a shop that divides each score by the best score of that query and shows the result as a percentage (invented, but the pattern is common). With the model above, "somewhere to hang my jacket" finds the wall hook with a cosine of 0.61. "How do I reset my password" finds the same hook with 0.16. After the division both say 100%. A relative score can only tell you the order. Apply your floor to the raw cosine <i>before</i> any rescaling.</p><p>The companion app does this. In <code>project/app/search.py</code>, <code>cosine()</code> drops every note below <code>MIN_COSINE</code> before the results are ranked and joined, so a question that fits nothing gets an empty list and an honest reply. That floor belongs to the app's toy vectors. Measure your own.</p></div>
+
+<h2>The same distance also groups, routes and caches, and caching is the risky one</h2>
+<p>Once texts are points, search is only one use.</p>
+<ul>
+<li><b>Finding duplicates.</b> Flag pairs above a high score, then have a person merge them. With this model, "How do I cancel my subscription?" and "How do I stop my subscription?" score 0.90.</li>
+<li><b>Routing.</b> Store a few example sentences per route. Send a message to the route of its nearest example, or nowhere when all are far.</li>
+<li><b>Clustering.</b> Group unlabelled messages to see what users ask about. It needs no labels, and it needs a person to read the groups.</li>
+</ul>
+<pre><code class="lang-python">from sentence_transformers import SentenceTransformer
+model = SentenceTransformer("sentence-transformers/all-mpnet-base-v2")
+enc = lambda t: model.encode(t, normalize_embeddings=True)
+routes = {"heating": ["the radiator stays cold", "my boiler shows an error"],
+          "plumbing": ["my tap is dripping", "the sink will not drain"]}
+
+def route(text, floor=0.4):
+    q = enc(text)
+    name, score = max(((n, float((enc(ex) @ q).max())) for n, ex in routes.items()),
+                      key=lambda x: x[1])
+    return (name if score &gt;= floor else None), round(score, 2)
+
+for t in ["the thermostat does nothing", "my shower is blocked",
+          "no warm air in the bedroom", "book a table for two"]:
+    print(t, "-&gt;", route(t))</code></pre>
+<pre><code class="lang-text">the thermostat does nothing -&gt; ('heating', 0.6)
+my shower is blocked -&gt; ('plumbing', 0.45)
+no warm air in the bedroom -&gt; (None, 0.39)
+book a table for two -&gt; (None, 0.06)</code></pre>
+<p>It works, and the last heating message was missed: its 0.39 sits just under the floor of 0.4. Clustering is just as imperfect. A small k-means (a method that repeatedly assigns each point to the nearest group centre) over nine invented support messages with three groups put the three delivery messages together, but filed "please refund the broken lamp" with the damaged goods, not with the other two payment messages. Treat groups as a draft for a person.</p>
+<p>A safety decision such as "is this a crisis?" is also a routing problem, and nearest-example matching alone is far too weak for it. See <a href="#safety">Guardrails and safety</a>.</p>
+<h3>A semantic cache can answer a different question from the one asked</h3>
+<p>A <b>semantic cache</b> stores past answers under the question's vector. When a new question is close enough, it returns the old answer and skips the language model. It saves money and time. It also turns every blind spot above into a wrong answer, delivered fast and with no model involved.</p>
+<figure class="diagram"><svg viewBox="0 0 820 230" role="img" aria-label="A semantic cache failure. A stored question asks whether a hook can hold 5 kg and has a stored answer. A new question asks about 50 kg. Their cosine similarity is 0.874, above the threshold of 0.85, so the cache returns the answer written for 5 kg and the language model is never called.">
+<rect class="d-box d-ok" x="14" y="20" width="300" height="70"/><text class="d-mid d-small" x="164" y="44">stored earlier, with its answer</text><text class="d-mid" x="164" y="70">"Can this hook hold 5 kg?"</text>
+<rect class="d-box d-msg" x="14" y="140" width="300" height="70"/><text class="d-mid d-small" x="164" y="164">new question</text><text class="d-mid" x="164" y="190">"Can this hook hold 50 kg?"</text>
+<path class="d-line" marker-end="url(#arrow)" d="M314 175H356V115H390"/><path class="d-line" d="M314 55H356V115"/>
+<rect class="d-box d-info" x="394" y="80" width="170" height="70"/><text class="d-mid" x="479" y="110">cosine 0.874</text><text class="d-mid" x="479" y="132">needs 0.85</text>
+<path class="d-line bad" marker-end="url(#arrow)" d="M564 115H618"/>
+<rect class="d-box d-bad" x="622" y="80" width="184" height="70"/><text class="d-mid" x="714" y="110">serves the answer</text><text class="d-mid" x="714" y="132">for 5 kg</text>
+</svg><figcaption>No threshold fixes this. The true paraphrase about the cold flat scored only 0.789, so any threshold that accepts it also accepts this pair.</figcaption></figure>
+<p>Raising the threshold does not close the hole. These are real scores from the model in this chapter, against the stored question "Can this hook hold 5 kg?":</p>
+<pre><code class="lang-text">0.973  Can this hook not hold 5 kg?
+0.874  Can this hook hold 50 kg?
+0.869  Can this hook hold 5 kg outdoors?
+0.818  Can this hook hold 5 kg on plaster?</code></pre>
+<p>The question with the opposite meaning is the closest of all. Wording is also not the only trap. A follow-up such as "and is that one safe?" depends on the chat before it, so a cache key that holds only the question can return an answer about something else.</p>
+<p>A fixed threshold gives no guarantee about error rate, which is the argument of the <a href="https://arxiv.org/abs/2502.03771">vCache paper</a>: it learns a separate threshold per cached question to hold errors under a chosen bound. When a wrong answer can hurt someone, the simpler rule is safer. Cache only public, general content under an <b>exact</b> key (the normalised text), and do not reuse an answer about safety limits, money or a person's own data because a question looked similar. If you must use a semantic cache, also require numbers, negations and product names to match exactly, include the context in the key, and measure wrong hits on real pairs before switching it on.</p>
+
+<h2>Common mistakes, and when to skip embeddings</h2>
+<ul>
+<li><b>Embedding whole documents.</b> Everything past the limit is silently lost. Count tokens and chunk.</li>
+<li><b>Mixing models in one index.</b> Store the model name with every vector and put it in the index name.</li>
+<li><b>Copying a threshold.</b> It is valid for one model and one kind of text. Measure it again after any change.</li>
+<li><b>Reading a score as a probability.</b> 0.8 is not "80% sure".</li>
+<li><b>Tuning ANN settings without a recall test.</b> You cannot see the misses in the results.</li>
+<li><b>Testing only with tidy English.</b> Include typos, short fragments, and the languages and scripts your users type.</li>
+<li><b>Forgetting that vectors are personal data too.</b> A vector made from a private note is derived from it. Delete it when you delete the note.</li>
+</ul>
+<h3>When you would not use this</h3>
+<p>Do not embed when the user means exact text: an order number, an error code, a product name, a postcode. Keyword search or SQL is faster, cheaper and explainable, and meaning search often ranks a near-miss code highly. Do not embed structured questions such as "orders over 500 last week". If all your reference text fits comfortably in the prompt, send it and skip retrieval (see <a href="#context">Prompts and context</a>). Most production search combines keywords with vectors, which is the subject of <a href="#rag">the next chapter</a>.</p>
+
+<div class="try"><h3>Try it: compute a ranking by hand</h3><p>A query is <code>[1, 1]</code>. Document P is <code>[3, 3]</code>, document Q is <code>[4, 0]</code>. Which wins by dot product, and which by cosine?</p><details><summary>Show one solution</summary><p>Dot: P = 1×3 + 1×3 = 6, Q = 4. Lengths: query √2, P √18, Q 4. Cosine: P = 6 / (√2 × √18) = 6 / 6 = 1.0, Q = 4 / (√2 × 4) = 0.707. P wins both. Now make Q <code>[10, 0]</code>: its dot product becomes 10 and beats P, while its cosine stays 0.707. Length changed the dot ranking and left cosine alone.</p></details></div>
+<div class="try"><h3>Try it: stop the silent truncation</h3><p>Write a function that splits a list of paragraphs into chunks of at most 384 tokens, counted with <code>model.tokenizer</code>, and never cuts a paragraph in half unless it is too long on its own. What should it do with that long one?</p><details><summary>Show one solution</summary><pre><code class="lang-python">def chunks(paragraphs, model):
+    count = lambda t: len(model.tokenizer(t)["input_ids"])   # includes 2 marker tokens
+    out, current = [], ""
+    for p in paragraphs:
+        if count(p) &gt; model.max_seq_length:
+            raise ValueError("paragraph too long, split it by sentence: " + p[:40])
+        joined = (current + "\n" + p).strip()
+        if count(joined) &gt; model.max_seq_length:
+            out.append(current)
+            current = p
+        else:
+            current = joined
+    return out + ([current] if current else [])</code></pre><p>Failing loudly is the point. A real version would split the long paragraph at sentence ends. Put the product name at the start of every chunk, so a chunk about warnings still says which product it warns about (and count those tokens too).</p></details></div>
+<div class="try"><h3>Try it: guard a cache hit</h3><p>Write <code>safe_to_reuse(old, new)</code> that rejects a semantic hit when the numbers or the negations differ. Then name a dangerous pair it still lets through.</p><details><summary>Show one solution</summary><pre><code class="lang-python">import re
+
+def facts(text):
+    t = text.lower()
+    return (sorted(re.findall(r"\d+(?:\.\d+)?", t)),
+            sorted(re.findall(r"\b(?:not|no|never|without)\b|n't", t)))
+
+def safe_to_reuse(old, new):
+    return facts(old) == facts(new)
+
+old = "Can this hook hold 5 kg?"
+print(safe_to_reuse(old, "Can this hook hold 50 kg?"))      # False
+print(safe_to_reuse(old, "Can this hook not hold 5 kg?"))   # False
+print(safe_to_reuse(old, "Can this shelf hold 5 kg?"))      # True: still wrong</code></pre><p>Product names, "outdoors", "on plaster", units and spelled-out numbers all slip past. Each rule closes one hole. That is why the safest choice for questions about safety is no semantic reuse at all.</p></details></div>

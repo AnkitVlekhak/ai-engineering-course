@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wellness library assistant</title>
+<style>
+  body { font: 1.05rem/1.6 system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+  form { display: flex; gap: .5rem; }
+  input { flex: 1; font: inherit; padding: .5rem; }
+  button { font: inherit; padding: .5rem 1rem; }
+  #answer { min-height: 6rem; border: 2px solid #888; border-radius: 8px; padding: 1rem; margin: 1rem 0; white-space: pre-wrap; }
+  small { color: #555; }
+</style>
+<h1>Wellness library assistant</h1>
+<p>Ask about sleep, screen breaks, water, walking, breathing, journaling, stretching or morning light.</p>
+<form id="form">
+  <input id="message" maxlength="500" required aria-label="Your question" placeholder="How can I sleep better?">
+  <button>Ask</button>
+</form>
+<div id="answer" aria-live="polite"></div>
+<p id="meta"><small></small></p>
+<p><small>General information from a small demo library, not medical advice. In an emergency in India call 112.</small></p>
+<script>
+const form = document.getElementById('form'), box = document.getElementById('answer'), meta = document.querySelector('#meta small');
+let current = null;
+
+form.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (current) current.abort();                       // a new question cancels the old stream
+  const ctrl = current = new AbortController();
+  box.textContent = ''; meta.textContent = 'Thinking...';
+  let done = false;
+  try {
+    const res = await fetch('/chat', { method: 'POST', signal: ctrl.signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: document.getElementById('message').value }) });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = '';
+    for (;;) {
+      const { value, done: closed } = await reader.read();
+      if (closed) break;
+      buffer += value;
+      let cut;
+      while ((cut = buffer.indexOf('\n\n')) >= 0) {   // a blank line ends one event
+        const block = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
+        const event = (block.match(/^event: (.*)$/m) || [])[1];
+        const data = JSON.parse((block.match(/^data: (.*)$/m) || [, '{}'])[1]);
+        if (event === 'status') meta.textContent = 'Writing from: ' + data.sources.join(', ');
+        if (event === 'sentence') box.textContent += (box.textContent ? ' ' : '') + data.text;
+        if (event === 'final') {                      // the final text always replaces the screen
+          box.textContent = data.text;
+          meta.textContent = data.sources.length ? 'Sources: ' + data.sources.map(s => s.title).join('; ') : '';
+        }
+        if (event === 'done') done = true;
+      }
+    }
+    if (!done) throw new Error('The answer was cut off');
+  } catch (err) {
+    if (ctrl.signal.aborted) return;
+    box.textContent = 'Sorry, something went wrong. Please try again.';
+    meta.textContent = String(err.message || err);
+  }
+});
+</script>
+</html>

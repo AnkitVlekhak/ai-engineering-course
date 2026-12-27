@@ -1,0 +1,257 @@
+{
+ "promise": "Model providers go slow, go silent and come back. Learn to give every request one deadline, make the backup really run, and keep an honest answer ready for the day everything is down.",
+ "minutes": 60,
+ "prereqs": [
+  "python-async",
+  "model-apis"
+ ],
+ "outcomes": [
+  "Tell apart slow, down, wrong and partial failures, and choose a first defence for each",
+  "Set connect, read and total limits, and pass one deadline through every layer",
+  "Retry safely, with full jitter, Retry-After and idempotency in mind",
+  "Build a circuit breaker and choose what it should cover",
+  "Build a provider chain whose backup gets time to run, with a rules answer behind it",
+  "Prove all of it with fault injection tests that need no network"
+ ],
+ "quiz": [
+  {
+   "q": "A chat has a 10 s total budget. Each of its two providers has a 10 s timeout. The first provider accepts connections but never replies. What does the user get?",
+   "options": [
+    "The second provider's answer, a little after 10 s",
+    "No model answer, because the budget ends before the backup starts",
+    "The second provider's answer, since the breaker opens during the call",
+    "An immediate error, because a silent provider counts as down"
+   ],
+   "answer": 1,
+   "why": "The first call may use the whole budget, so nothing is left for the second. The breaker idea is tempting, but it only learns after a call is recorded as failed, and here the budget cancels the call first."
+  },
+  {
+   "q": "Your httpx client has timeout=5. Logs show one call that took 48 s and ended with status 200. What is the best explanation?",
+   "options": [
+    "The server clock and the client clock disagree",
+    "The client silently retried the call several times",
+    "The setting is ignored by the async client",
+    "Data kept arriving in pieces, less than 5 s apart"
+   ],
+   "answer": 3,
+   "why": "The number limits each wait for the next piece, not the whole call. Hidden retries are a good suspicion with an SDK, but httpx does not repeat a request after a read timeout. Add a total limit around the call."
+  },
+  {
+   "q": "A booking request to a hotel partner times out. You do not know whether the booking was made. What should the design have included?",
+   "options": [
+    "A key made once per booking and sent again with each retry",
+    "A longer timeout, so that the answer always arrives",
+    "Exponential backoff with full jitter between attempts",
+    "A second partner that receives the booking instead"
+   ],
+   "answer": 0,
+   "why": "With an idempotency key the server can recognise the repeat and avoid a second booking. Backoff controls when you retry, not whether it is safe. A second partner could create the duplicate you fear."
+  },
+  {
+   "q": "Four keys for one provider share a single breaker. One key is revoked. During a busy minute most users get the fallback, although three keys work. What is the best repair?",
+   "options": [
+    "Raise the failure threshold from 4 to 40",
+    "Remove the breaker and rely on timeouts",
+    "Count rejected keys per key, and timeouts per provider",
+    "Shorten the cooldown from 20 s to 5 s"
+   ],
+   "answer": 2,
+   "why": "A breaker should cover things that fail together. A revoked key fails alone, while a hanging server affects all keys. A higher threshold only hides the problem until traffic grows, and makes real outages slower to detect."
+  },
+  {
+   "q": "A provider returns 429 with Retry-After: 20. A user is waiting in a chat, and 4 s of the budget remain. A backup provider is configured. What should the code do?",
+   "options": [
+    "Sleep for 20 s, because the header must be respected",
+    "Retry after a random time of up to 4 s",
+    "Send the same request again at once with another prompt",
+    "Skip the wait and ask the backup within the 4 s"
+   ],
+   "answer": 3,
+   "why": "The header says when this provider may be asked again, and that is after the deadline. Retrying within 4 s ignores the header. Moving on respects both the provider and the user."
+  },
+  {
+   "q": "After a short outage, a provider recovers and then fails again every few seconds, in step with your clients' retry times. Backoff is already exponential. What is missing?",
+   "options": [
+    "Random jitter, so that the clients stop retrying together",
+    "A larger multiplier, so that the waits grow faster",
+    "A longer read timeout, so that fewer calls fail",
+    "A shared breaker, so that one client retries for all"
+   ],
+   "answer": 0,
+   "why": "All clients failed together, so equal waits bring them back together. A larger multiplier moves the crowd later but keeps it a crowd. Randomness is what spreads it."
+  },
+  {
+   "q": "A dashboard shows no errors for two weeks. Then you learn that the main provider's key expired two weeks ago. Which change would have told you first?",
+   "options": [
+    "A lower threshold for the circuit breaker",
+    "A count of answers by source: main, backup or rules",
+    "A shorter total deadline for each request",
+    "A second backup behind the first one"
+   ],
+   "answer": 1,
+   "why": "The fallback worked so well that nothing looked wrong. Counting who answered makes that visible. A lower threshold changes how fast a provider is skipped, but still tells nobody."
+  },
+  {
+   "q": "Which test gives the best evidence that a fallback works when a provider hangs?",
+   "options": [
+    "Replace the whole chain with a slow function, and check for a rules answer",
+    "Check that each provider's timeout is not larger than the budget",
+    "Let provider A hang, and check that B answered within the budget",
+    "Make provider A raise an error, and check that B was called"
+   ],
+   "answer": 2,
+   "why": "It creates the real failure and checks both the result and the time. Raising an error is a useful test, but errors come back quickly, so it passes even when a hang would use up all the time."
+  }
+ ],
+ "cards": [
+  {
+   "term": "Dependency",
+   "def": "Anything your code calls and does not control, such as a model provider, a database or a search index."
+  },
+  {
+   "term": "Read timeout",
+   "def": "The longest wait for the next piece of data. It starts again with each piece, so it does not limit the whole call."
+  },
+  {
+   "term": "Deadline",
+   "def": "A fixed moment by which the work must be finished. Every layer uses what is left, so no layer can start the clock again."
+  },
+  {
+   "term": "Budget",
+   "def": "The total time you allow for one request, shared by all the steps inside it."
+  },
+  {
+   "term": "Idempotent",
+   "def": "Doing it twice leaves the same result as doing it once, so a repeat is safe."
+  },
+  {
+   "term": "Idempotency key",
+   "def": "A unique id made once per user action and sent with each retry, so the server can recognise a repeat."
+  },
+  {
+   "term": "Exponential backoff",
+   "def": "Doubling the wait after each failed try, up to a cap."
+  },
+  {
+   "term": "Full jitter",
+   "def": "Waiting a random time between zero and the backoff value, so that clients do not all retry together."
+  },
+  {
+   "term": "Retry storm",
+   "def": "Many clients retrying at once and overloading a service that is trying to recover."
+  },
+  {
+   "term": "Circuit breaker",
+   "def": "A small memory that refuses calls to a dependency after repeated failures, then lets one trial through to see if it is back."
+  },
+  {
+   "term": "Failure domain",
+   "def": "The set of things that fail together. A breaker should cover exactly one."
+  },
+  {
+   "term": "Bulkhead",
+   "def": "A separate, limited pool for each dependency, so one slow part cannot use up all the capacity."
+  },
+  {
+   "term": "Hedged request",
+   "def": "A second copy of a slow request, sent after a short wait. The first answer wins."
+  },
+  {
+   "term": "Graceful degradation",
+   "def": "Giving a smaller but honest service when part of the system has failed."
+  }
+ ],
+ "links": [
+  {
+   "title": "Timeouts, retries, and backoff with jitter",
+   "url": "https://builder.aws.com/content/3EumjoZascWd1oZiEgL8ORlv3qE/timeouts-retries-and-backoff-with-jitter",
+   "type": "article",
+   "level": "beginner",
+   "why": "The best single article on this topic, by an Amazon engineer. Read it first. It covers choosing timeouts, why retries are selfish, and doubts about breakers."
+  },
+  {
+   "title": "Try again: the tools and techniques behind resilient systems (AWS re:Invent 2024)",
+   "url": "https://www.youtube.com/watch?v=rvHd4Y76-fs",
+   "type": "video",
+   "level": "intermediate",
+   "why": "A talk by Marc Brooker of AWS on retries, circuit breakers and rare slow calls (the tail). Watch it after the labs, when you have opinions to test."
+  },
+  {
+   "title": "Timeouts, Retries and Idempotency in Distributed Systems",
+   "url": "https://www.infoq.com/presentations/distributed-systems-resiliency/",
+   "type": "video",
+   "level": "beginner",
+   "why": "Sam Newman's QCon talk, with a full transcript. Good if the idea of a safe repeat is still new to you."
+  },
+  {
+   "title": "Addressing Cascading Failures",
+   "url": "https://sre.google/sre-book/addressing-cascading-failures/",
+   "type": "book",
+   "level": "intermediate",
+   "why": "Chapter 22 of Google's SRE book. Read it for deadline propagation, retry amplification and testing until things break."
+  },
+  {
+   "title": "Handling Overload",
+   "url": "https://sre.google/sre-book/handling-overload/",
+   "type": "book",
+   "level": "advanced",
+   "why": "Chapter 21 of the same book. Read it when you own a busy service: retry budgets and refusing work early."
+  },
+  {
+   "title": "Exponential Backoff And Jitter",
+   "url": "https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/",
+   "type": "article",
+   "level": "intermediate",
+   "why": "Compares ways to add jitter with simulations. Read it before you write your own retry loop."
+  },
+  {
+   "title": "Circuit Breaker",
+   "url": "https://martinfowler.com/bliki/CircuitBreaker.html",
+   "type": "article",
+   "level": "beginner",
+   "why": "Martin Fowler's short explanation with small code examples. A second angle on the state machine."
+  },
+  {
+   "title": "Circuit Breaker pattern",
+   "url": "https://learn.microsoft.com/en-us/azure/architecture/patterns/circuit-breaker",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "Microsoft's checklist of design questions, including one breaker over several independent providers. Use it to review your own design."
+  },
+  {
+   "title": "Bulkhead pattern",
+   "url": "https://learn.microsoft.com/en-us/azure/architecture/patterns/bulkhead",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "Explains how to split resources so that one failure stays in one place. Read it when several features share a server."
+  },
+  {
+   "title": "Avoiding fallback in distributed systems",
+   "url": "https://builder.aws.com/content/3EuS9Sakq7L3VLQIF3qzfMfke1Y/avoiding-fallback-in-distributed-systems",
+   "type": "article",
+   "level": "advanced",
+   "why": "The strongest case against fallbacks. Read it before you add a third provider."
+  },
+  {
+   "title": "The Tail at Scale",
+   "url": "https://research.google/pubs/the-tail-at-scale/",
+   "type": "paper",
+   "level": "advanced",
+   "why": "The classic paper by Dean and Barroso on why rare slow calls dominate large systems, and on techniques such as hedging. The page has the abstract."
+  },
+  {
+   "title": "HTTPX timeouts",
+   "url": "https://www.python-httpx.org/advanced/timeouts/",
+   "type": "docs",
+   "level": "beginner",
+   "why": "The exact meaning of connect, read, write and pool. Keep it open while you set your client."
+  },
+  {
+   "title": "asyncio: tasks, timeouts and cancellation",
+   "url": "https://docs.python.org/3/library/asyncio-task.html",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "The official rules for asyncio.timeout, wait_for and CancelledError. Read it to understand why a cancelled call teaches a breaker nothing."
+  }
+ ]
+}

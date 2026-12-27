@@ -1,0 +1,253 @@
+{
+ "promise": "Photos, reports and voices fail quietly: a wrong digit looks like a right one. Learn what models lose, what code can check, and when a person must look.",
+ "minutes": 55,
+ "prereqs": [
+  "model-apis",
+  "evals"
+ ],
+ "outcomes": [
+  "Explain how a vision model reads an image and why small text gets lost",
+  "Choose between a text layer, OCR and a vision model for each page",
+  "Write validation that catches wrong units, flags, values and missing rows",
+  "Measure extraction field by field and count silent errors",
+  "Plan the latency budget of a voice turn",
+  "Handle faces, voices, consent and accessibility with care"
+ ],
+ "quiz": [
+  {
+   "q": "A model misreads small print on a full page photo. The model shrinks large images, and scanning at twice the resolution changes nothing. What is the most promising next step?",
+   "options": [
+    "Raise the temperature so the model considers more readings",
+    "Crop to the region you need and send that",
+    "Save the photo as a smaller, compressed JPEG",
+    "Ask the model in the prompt to read very carefully"
+   ],
+   "answer": 1,
+   "why": "Large images are shrunk before the model reads them, so extra resolution is thrown away. A crop gives each letter more pixels. A careful-reading instruction cannot restore detail that was never received."
+  },
+  {
+   "q": "Extraction uses structured outputs and every reply now matches the schema. A teammate says validation code can be deleted. What is right?",
+   "options": [
+    "Delete it, because the schema already guarantees the fields",
+    "Keep only a check that the reply parses as JSON",
+    "Keep it, because a matching shape can hold wrong values",
+    "Replace it with a second prompt asking the model to check"
+   ],
+   "answer": 2,
+   "why": "A schema constrains structure, not truth. 72 fits a number field as well as 12 does. Asking the same model to check itself is weaker than code that compares with the source."
+  },
+  {
+   "q": "An inspection summary says 'all checks passed', but one extracted row has a value below its range and no status. What is the best repair?",
+   "options": [
+    "Compute the status in code and use 'unknown' when you cannot",
+    "Default a missing status to 'passed' and add a disclaimer",
+    "Ask the model for a status again until it returns one",
+    "Drop rows without a status so the summary stays clean"
+   ],
+   "answer": 0,
+   "why": "Comparing a number with a range is a job for code. Defaulting or dropping the row hides it. Asking again may still give a wrong answer."
+  },
+  {
+   "q": "Your extractor is 97% accurate per field. Which extra number best tells you how dangerous the other 3% are?",
+   "options": [
+    "Average tokens used for each document",
+    "Share of documents with any error at all",
+    "Average self-reported confidence of the model",
+    "Count of wrong fields that no check sent to review"
+   ],
+   "answer": 3,
+   "why": "Errors that a person sees can be fixed. Errors that pass every check reach users as fact. Self-reported confidence can be high on wrong values."
+  },
+  {
+   "q": "A confirmation screen lists each extracted value for the user to approve. Which error can it most easily miss?",
+   "options": [
+    "A value with its decimal point lost",
+    "A whole row that was never extracted",
+    "A unit that differs from the printed one",
+    "A value read from the neighbouring row"
+   ],
+   "answer": 1,
+   "why": "An omitted row is not on the screen, so there is nothing to disagree with. Show the original page and compare the row count."
+  },
+  {
+   "q": "Users of your voice agent complain that it interrupts them while they think. Speed is otherwise fine. What should you change first?",
+   "options": [
+    "Use a faster text model for every turn",
+    "Stream speech in smaller pieces",
+    "End the turn later, or judge by the words too",
+    "Turn off barge-in so the bot finishes speaking"
+   ],
+   "answer": 2,
+   "why": "The end-of-turn rule decides when the bot starts. A longer wait or semantic detection helps. A faster model would make the interruption arrive sooner."
+  },
+  {
+   "q": "A voice agent takes 3 seconds to make its first sound. It waits for the whole model reply before calling TTS. What helps most without weakening checks?",
+   "options": [
+    "Skip the output safety check for spoken replies",
+    "Speak each sentence as soon as it has been checked",
+    "Shorten the silence wait to almost zero",
+    "Send higher quality audio to the recogniser"
+   ],
+   "answer": 1,
+   "why": "Sentence-level streaming removes most of the wait while still checking text before it is heard. A near-zero silence wait cuts people off, and skipping checks trades safety for speed."
+  },
+  {
+   "q": "A product manager wants the app to estimate the width of a wall crack in millimetres from any phone photo. What is the soundest answer?",
+   "options": [
+    "Ship it with 'approximately' in front of the number",
+    "Fine-tune on wall photos so the model learns typical sizes",
+    "Ask the model for a bounding box and use its pixel width",
+    "Not without a known scale in view, so point to a professional"
+   ],
+   "answer": 3,
+   "why": "Pixels have no real size without a reference. The other options still invent a measurement, which a user may act on."
+  }
+ ],
+ "cards": [
+  {
+   "term": "Multimodal",
+   "def": "A model or system that takes or makes more than text, such as images, audio or video."
+  },
+  {
+   "term": "Patch",
+   "def": "A small square of an image that a vision model turns into one token-like unit."
+  },
+  {
+   "term": "Text layer",
+   "def": "The real characters stored inside a software-made PDF. Scanned pages have none."
+  },
+  {
+   "term": "OCR",
+   "def": "Optical character recognition: software that turns a picture of text into characters."
+  },
+  {
+   "term": "Bounding box",
+   "def": "Corner coordinates of the region where something was found, measured on the image the model processed."
+  },
+  {
+   "term": "Evidence quote",
+   "def": "The source line returned with each extracted value, so code and people can check it."
+  },
+  {
+   "term": "Silent error",
+   "def": "A wrong or missing value that no check flagged, so it is stored and shown as fact."
+  },
+  {
+   "term": "Speech to text (STT)",
+   "def": "Turning audio into words. It can mishear, and can write words nobody said."
+  },
+  {
+   "term": "Text to speech (TTS)",
+   "def": "Turning words into audio with a synthetic voice."
+  },
+  {
+   "term": "End of turn detection",
+   "def": "Deciding that the user has finished speaking, by silence length or also by the words."
+  },
+  {
+   "term": "Barge-in",
+   "def": "The user starts speaking while the agent is talking. Playback and pending work should stop."
+  },
+  {
+   "term": "Speech-to-speech model",
+   "def": "One model that takes audio and returns audio, without separate STT and TTS steps."
+  },
+  {
+   "term": "Biometric data",
+   "def": "Body or behaviour measurements, such as face or voice, that can identify a person."
+  }
+ ],
+ "links": [
+  {
+   "title": "Claude docs: Vision",
+   "url": "https://platform.claude.com/docs/en/build-with-claude/vision",
+   "type": "docs",
+   "level": "beginner",
+   "why": "How patches, resizing, cost and limitations work. Read before sending your first image."
+  },
+  {
+   "title": "Claude docs: Coordinates and bounding boxes",
+   "url": "https://platform.claude.com/docs/en/build-with-claude/vision-coordinates",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "The exact resize rule and how to map boxes back to your image."
+  },
+  {
+   "title": "Claude docs: PDF support",
+   "url": "https://platform.claude.com/docs/en/build-with-claude/pdf-support",
+   "type": "docs",
+   "level": "beginner",
+   "why": "How PDF pages are read as text and images, and their limits."
+  },
+  {
+   "title": "Vision language models are blind",
+   "url": "https://arxiv.org/abs/2407.06581",
+   "type": "paper",
+   "level": "intermediate",
+   "why": "Simple pictures that strong models got wrong. Read it to calibrate your trust."
+  },
+  {
+   "title": "An image is worth 16x16 words (Vision Transformer)",
+   "url": "https://arxiv.org/abs/2010.11929",
+   "type": "paper",
+   "level": "advanced",
+   "why": "The original patch idea, for when you want to know why images become tokens."
+  },
+  {
+   "title": "Hugging Face community computer vision course",
+   "url": "https://huggingface.co/learn/computer-vision-course/unit0/welcome/welcome",
+   "type": "course",
+   "level": "intermediate",
+   "why": "Units on vision transformers, multimodal models and video."
+  },
+  {
+   "title": "Hugging Face audio course",
+   "url": "https://huggingface.co/learn/audio-course/chapter0/introduction",
+   "type": "course",
+   "level": "intermediate",
+   "why": "A free course from audio basics to speech recognition and speech generation. It expects some deep learning."
+  },
+  {
+   "title": "Careless Whisper: speech-to-text hallucination harms",
+   "url": "https://arxiv.org/abs/2402.08021",
+   "type": "paper",
+   "level": "intermediate",
+   "why": "Evidence that transcripts can contain invented sentences, and who is affected more."
+  },
+  {
+   "title": "Voice AI and voice agents: an illustrated primer",
+   "url": "https://voiceaiandvoiceagents.com/",
+   "type": "book",
+   "level": "intermediate",
+   "why": "A practitioner's long guide with a worked latency budget. Read before building a voice agent."
+  },
+  {
+   "title": "Kwindla Hultman Kramer: voice agents built on open source (talk)",
+   "url": "https://www.youtube.com/watch?v=IA4lZjh9sTs",
+   "type": "video",
+   "level": "intermediate",
+   "why": "A conference talk on turn detection, interruptions and an 800 ms target, stricter than the 1,500 ms in this chapter."
+  },
+  {
+   "title": "OpenAI: voice activity detection",
+   "url": "https://developers.openai.com/api/docs/guides/realtime-vad",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "The two styles of end-of-turn detection and their settings."
+  },
+  {
+   "title": "W3C: making audio and video accessible",
+   "url": "https://www.w3.org/WAI/media/av/",
+   "type": "docs",
+   "level": "beginner",
+   "why": "Captions, transcripts and what to plan before adding voice or video."
+  },
+  {
+   "title": "EU AI Act, Article 50",
+   "url": "https://artificialintelligenceact.eu/article/50/",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "When people must be told about AI and emotion recognition. An unofficial but readable copy."
+  }
+ ]
+}

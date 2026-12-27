@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI engineering, end to end</title>
+<style>/*FONTS*/
+/*CSS*/</style>
+</head>
+<body>
+<a class="skip" href="#home">Skip to start</a>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="context-stroke"/></marker>
+</defs></svg>
+<div class="shell">
+<button class="menu" id="menu" type="button" aria-expanded="false" aria-controls="side">Chapters and search</button>
+<aside class="side" id="side">
+  <a class="brand" href="#home">AI engineering, end to end</a>
+  <input id="search" type="search" placeholder="Search the course" aria-label="Search the course">
+  <ul class="results" id="results"></ul>
+  <div class="meter" id="meter"><i></i></div><small id="meter-text"></small>
+  <nav id="nav" aria-label="Chapters"></nav>
+  <div class="tools"><button type="button" id="theme"></button></div>
+</aside>
+<main>
+<article id="home" class="page hero">
+  <h1 tabindex="-1">Follow one message through an AI system</h1>
+  <p class="lede">A person types a question. Eight things happen before they see an answer. Learn to build, test and repair every one of them, with a small working app as your workshop.</p>
+  <div data-lab="journey" data-title="Send a message, then break something" data-goal="Pick a message, switch on a failure, and watch where it goes wrong. Times are made up to show the idea."></div>
+  <h2>The course</h2>
+  <div class="parts" id="home-parts"></div>
+  <h2>How to study</h2>
+  <ol>
+    <li><b>Read a chapter.</b> Each one starts from zero and explains new words as they appear.</li>
+    <li><b>Play with its lab.</b> Change one control at a time and guess the result first.</li>
+    <li><b>Do the exercise</b> before you open the solution.</li>
+    <li><b>Study the green boxes.</b> They show the idea at work in the companion app, or in a short invented example.</li>
+    <li><b>Build it.</b> The last part walks you through a complete app that runs without an API key.</li>
+  </ol>
+  <h2>Your study plan</h2>
+  <div id="plan"></div>
+  <div class="note"><p><b>Progress stays in this browser.</b> The file works offline; only the outside links need internet.</p></div>
+  <div class="note"><p><b>This is not medical advice.</b> Health examples are invented and exist only to teach engineering. Model names, prices and laws were checked in December 2026 and will change.</p></div>
+</article>
+<!--CHAPTERS-->
+<article id="exam" class="page" hidden><h1 tabindex="-1">Final exam</h1><p class="lede">25 questions picked from the whole course. Every attempt is different.</p><div id="exam-box"></div></article>
+<article id="cards" class="page" hidden><h1 tabindex="-1">Flashcards</h1><p class="lede">Say the meaning out loud, then turn the card over. Cards you miss come back sooner.</p><div id="cards-box"></div></article>
+<article id="library" class="page" hidden><h1 tabindex="-1">All links</h1><p class="lede">Every outside resource in the course, in one place.</p><div id="library-list"></div></article>
+<article id="glossary" class="page" hidden><h1 tabindex="-1">Glossary</h1><p class="lede">Every key term in plain words.</p><dl class="gloss" id="glossary-list"></dl></article>
+</main>
+</div>
+<script type="application/json" id="course-data">/*DATA*/</script>
+<script>/*APP*/</script>
+<!--LABS-->
+</body>
+</html>

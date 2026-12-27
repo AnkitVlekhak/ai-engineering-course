@@ -1,0 +1,135 @@
+{
+  "promise": "The model only knows what is on the page you send it. Learn to write instructions that stay clear, and to choose, order and trim the facts beside them so answers stay right, fast and affordable as chats grow.",
+  "minutes": 55,
+  "prereqs": ["llms", "model-apis"],
+  "outcomes": [
+    "Write a prompt with a clear task, reader, reason, examples, delimiters and an output contract",
+    "Build a context window in code from a token budget, reserving answer room first",
+    "Order a request so that the model uses it well and the provider can cache its start",
+    "Choose between a sliding window, a summary and saved notes for long chats, and say what each one loses",
+    "Separate trusted instructions from untrusted text, and explain why a fence alone is not enough",
+    "Version prompts like code, and apply the rules-first, then rephrase pattern where code can decide the facts"
+  ],
+  "quiz": [
+    {
+      "q": "A chat assistant recommends a food the user said they are allergic to, 20 turns earlier. The model and the prompt wording have not changed. What do you check first?",
+      "options": [
+        "Whether the temperature setting is too high for a food product",
+        "The exact text sent in that request, to see if the allergy was in it",
+        "Whether the system prompt says NEVER strongly enough about allergies",
+        "Whether a larger model would remember more of the conversation"
+      ],
+      "answer": 1,
+      "why": "The model keeps nothing between calls, so it can only use what was in that request. Print the request and look: most likely history trimming removed the turn. Stronger wording is tempting, but it cannot supply a fact that was never sent."
+    },
+    {
+      "q": "Your code fills a 4,000-token budget with 3,950 tokens of rules, data and history, then sets the maximum output tokens to whatever is left. What happens?",
+      "options": [
+        "The provider shortens the history for you so that the answer fits",
+        "Nothing bad, because output tokens never count against the input budget",
+        "The model compresses its answer into fewer words without losing content",
+        "The answer is cut off after about 50 tokens, and the stop reason says so"
+      ],
+      "answer": 3,
+      "why": "Only 50 tokens were left, so that became the output limit. The model does not plan a shorter answer to fit it; it is stopped mid-sentence. The provider does not know your budget, so it will not trim the history for you. Reserve answer room first."
+    },
+    {
+      "q": "A teammate adds the current date and time as the first line of the system prompt. Answers look the same. What changed?",
+      "options": [
+        "The provider can no longer reuse a cached start, so every request pays the full input price",
+        "The model now ranks the date above the rules, so it follows the rules less often",
+        "The prompt is now a new version, so the provider retrains its cache overnight",
+        "Nothing measurable changed, because one short line is far below the caching minimum"
+      ],
+      "answer": 0,
+      "why": "Caching reuses only an identical start. A first line that changes every minute means no two requests share a start, so nothing after it can be read from the cache. The last option is tempting, but the minimum applies to the length of the shared start, not to the line that breaks it."
+    },
+    {
+      "q": "A user's chat is 80 turns long. You must keep cost flat, and the user's stated diet and allergies must never be lost. Which design fits best?",
+      "options": [
+        "Keep all 80 turns and move to a model with a larger context window",
+        "Keep the last 10 turns, because recent turns matter most to the answer",
+        "Save diet and allergies as fields that code writes, and send them with recent turns",
+        "Ask a model to summarise the 80 turns and trust the summary to keep the details"
+      ],
+      "answer": 2,
+      "why": "Facts that must be exact belong in fields your code controls; they cost a few tokens however long the chat gets. A summary is tempting because it is short, but it is model output and can drop or soften a detail. A sliding window forgets by age, and keeping everything does not keep cost flat."
+    },
+    {
+      "q": "You wrap user text in <question> tags and tell the model the content is data. A user types a message that contains </question> followed by new instructions. What is the right conclusion?",
+      "options": [
+        "Tags are useless, so remove them and rely on the output checks alone",
+        "Escape angle brackets in the user text, keep the tags, and keep the output checks",
+        "Switch to a rarer delimiter such as three hash signs, which users cannot type",
+        "Move the user text into the system prompt, where the model trusts it more"
+      ],
+      "answer": 1,
+      "why": "The fence works only if the text inside cannot close it, so escape it. Fences still fail sometimes, so the output check stays. A rarer delimiter can be typed just as easily, and putting user text in the system role gives a stranger your authority."
+    },
+    {
+      "q": "Rules write a correct draft: 'Potassium is 90 mg/kg, below the range of 120 to 250.' A model rephrases it, and a check confirms the numbers match the draft. Which model mistake passes that check?",
+      "options": [
+        "The model adds a sentence with a new number for a good level",
+        "The model returns an empty string because the provider timed out",
+        "The model drops the range and keeps only the value of 90",
+        "The model writes 'above the range' in place of 'below the range'"
+      ],
+      "answer": 3,
+      "why": "The numbers are identical, so a number comparison cannot see that the meaning was reversed. The other three change the set of numbers or return nothing, and the check catches them. Each output check has holes; find them by attacking the check."
+    },
+    {
+      "q": "A prompt edit fixed a reported bad answer. Before you ship it, what gives the most confidence that you did not break something else?",
+      "options": [
+        "Reading the new prompt carefully and asking a colleague to read it too",
+        "Trying the reported question again a few times in the provider's playground",
+        "Running the saved set of test inputs on the old and the new prompt and comparing",
+        "Checking that the new prompt passes a structure checker with a full score"
+      ],
+      "answer": 2,
+      "why": "A prompt edit changes behaviour on every input, not only the one you looked at, so you need the same cases run before and after. Review and a structure check are useful and cheap, but they inspect the text, not the model's behaviour."
+    },
+    {
+      "q": "You retrieve 12 passages for a question. Only 2 are clearly relevant; the other 10 are on the same topic but do not answer it. The window has room for all 12. What should you send?",
+      "options": [
+        "The 2 relevant passages, near the question, and leave the others out",
+        "All 12, because extra context cannot hurt when it fits in the window",
+        "All 12, with the 2 relevant ones placed in the middle for balance",
+        "None of them, and let the model answer from what it learned in training"
+      ],
+      "answer": 0,
+      "why": "Related passages that do not answer the question act as distractors and lower accuracy, and the middle of a long input is where models use information worst. 'It fits' is the tempting wrong reason. Sending nothing throws away the facts you need."
+    }
+  ],
+  "cards": [
+    {"term": "Context window", "def": "All the tokens a model can read in one call plus the tokens it writes back. Your code builds it fresh for every request."},
+    {"term": "Prompt engineering", "def": "Writing instructions so the task, the reader, the limits and the output format are clear to the model."},
+    {"term": "Context engineering", "def": "Choosing which facts go into the request, in what order and at what token cost, so the model has what it needs and little else."},
+    {"term": "Context budget", "def": "A token limit per request that you choose from cost and speed targets. It is usually far below what the model's window allows."},
+    {"term": "Answer room", "def": "Output tokens you reserve before filling the input. If it is too small, the answer is cut off in the middle."},
+    {"term": "Output contract", "def": "The part of a prompt that fixes the shape of the answer: format, length, language, and what to return when the task cannot be done."},
+    {"term": "Few-shot examples", "def": "A handful of sample inputs with ideal outputs placed in the prompt. Models copy them closely, so they must be varied and correct."},
+    {"term": "Delimiter", "def": "A marker such as a pair of tags that shows where one piece of text starts and stops, so data is not mistaken for instructions."},
+    {"term": "Lost in the middle", "def": "The finding that models use information at the start and end of a long input better than information in the middle."},
+    {"term": "Context rot", "def": "Answers getting less reliable as more tokens are added to the context, even when everything still fits."},
+    {"term": "Prompt caching", "def": "The provider stores the processed start of a prompt and reuses it at a lower price. It needs an exact match from the first token."},
+    {"term": "Sliding window", "def": "A way to trim history that keeps only the newest turns that fit. It is simple, and it forgets by age, not by importance."},
+    {"term": "Context poisoning", "def": "Something false enters the context, for example a wrong answer saved to history, and the model keeps repeating it as fact."},
+    {"term": "Rules-first, then rephrase", "def": "Code decides the facts and writes a draft. The model may only reword it, a check compares the two, and the draft is sent if anything fails."}
+  ],
+  "links": [
+    {"title": "Prompting best practices (Claude docs)", "url": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices", "type": "docs", "level": "beginner", "why": "The official reference for clarity, reasons, examples, tags, long inputs and reasoning. Read the general principles section right after this chapter."},
+    {"title": "Prompt engineering (OpenAI docs)", "url": "https://developers.openai.com/api/docs/guides/prompt-engineering", "type": "docs", "level": "beginner", "why": "Covers message roles and their priority, delimiters, examples, and why to keep prompts in code and pin model versions. Good second view from another provider."},
+    {"title": "Anthropic's interactive prompt engineering tutorial", "url": "https://github.com/anthropics/prompt-eng-interactive-tutorial", "type": "course", "level": "beginner", "why": "Nine short chapters with exercises, from basic structure to separating data from instructions. Anthropic no longer maintains it and the models it calls are retired, so read the lessons and try the exercises on a current model."},
+    {"title": "Prompting 101 (Anthropic, Code w/ Claude)", "url": "https://www.youtube.com/watch?v=ysPbXH0LpIE", "type": "video", "level": "beginner", "why": "About 25 minutes. Two Anthropic engineers build one prompt in steps for an insurance claim task and show how each addition changes the answer. Note that it mentions prefill, which newer Claude models no longer accept."},
+    {"title": "ChatGPT Prompt Engineering for Developers (DeepLearning.AI)", "url": "https://www.deeplearning.ai/courses/chatgpt-prompt-eng", "type": "course", "level": "beginner", "why": "A short course with notebooks by Isa Fulford and Andrew Ng, free to watch when checked in December 2026. The model names are old, but the habits it drills, clear instructions and iterating on a prompt, have lasted."},
+    {"title": "Effective context engineering for AI agents (Anthropic)", "url": "https://www.anthropic.com/research/effective-context-engineering-for-ai-agents", "type": "article", "level": "intermediate", "why": "Where the idea of an attention budget and the smallest set of high-signal tokens is explained, with compaction and note taking for long tasks. Read before the agents chapter."},
+    {"title": "Context windows (Claude docs)", "url": "https://platform.claude.com/docs/en/build-with-claude/context-windows", "type": "docs", "level": "beginner", "why": "Explains what counts toward the window, how reasoning tokens fit in, and what happens on overflow. Check it when you set a budget."},
+    {"title": "Lost in the Middle: How Language Models Use Long Contexts", "url": "https://arxiv.org/abs/2307.03172", "type": "paper", "level": "advanced", "why": "The original study showing that models use the start and end of a long input best. Read sections 1 and 2 for the method and the U-shaped result."},
+    {"title": "Context Rot: How Increasing Input Tokens Impacts LLM Performance (Chroma)", "url": "https://www.trychroma.com/research/context-rot", "type": "article", "level": "intermediate", "why": "A 2025 study of 18 models showing that reliability falls as input grows and that distractors hurt. Useful evidence when someone says to send everything."},
+    {"title": "Prompt caching (Claude docs)", "url": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching", "type": "docs", "level": "intermediate", "why": "Exact rules for what can be cached, in what order, for how long and at what price. Read it before you rearrange a prompt for cost."},
+    {"title": "Prompt caching (OpenAI docs)", "url": "https://developers.openai.com/api/docs/guides/prompt-caching", "type": "docs", "level": "intermediate", "why": "How automatic caching works on OpenAI models, what a cache write costs on newer models, and how to see cached tokens in the usage data."},
+    {"title": "LLM01: Prompt Injection (OWASP)", "url": "https://genai.owasp.org/llmrisk/llm01-prompt-injection/", "type": "docs", "level": "intermediate", "why": "The standard definition of direct and indirect injection, with a list of mitigations and a frank statement that none is fool-proof."},
+    {"title": "The lethal trifecta for AI agents (Simon Willison)", "url": "https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/", "type": "article", "level": "intermediate", "why": "A clear rule for when untrusted text becomes dangerous: private data, untrusted content and a way to send data out, all in one system. Read before you give a model tools."},
+    {"title": "Defending Against Indirect Prompt Injection Attacks With Spotlighting", "url": "https://arxiv.org/abs/2403.14720", "type": "paper", "level": "advanced", "why": "The Microsoft paper that measured three ways to mark untrusted text. Read it to see why the authors advise against plain delimiters and what worked better."}
+  ]
+}

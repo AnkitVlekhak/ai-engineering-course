@@ -1,0 +1,639 @@
+<p>Imagine a chat service that sells theatre tickets. One evening a single database query gets stuck. Nothing crashes. But every user stops getting answers, and so does the health check. That is a tiny endpoint (one address the server answers) that touches no database at all, and it exists only to say "I am alive". After a few failed checks the container (the packaged, running copy of the server) is marked unhealthy, and a platform that restarts unhealthy containers kills a server that was only waiting. To understand why one slow query can stop everyone, you need three things: a little Python, a clear picture of HTTP, and a correct mental model of <code>async</code>. By the end of this chapter you can find that bug and fix it.</p>
+
+<h2>Types show what crosses each boundary</h2>
+<p>You open a file in a new project and see <code>def answer(ticket, question)</code>. What is <code>ticket</code>? A dict, an object, a file path? A <b>type hint</b> is a label on a parameter or return value that says what kind of thing it is. Python does not check hints when the program runs. They help you, your editor, and a type checker such as mypy or pyright, which reads the code and reports mismatches before you ship.</p>
+<p>A <b>dataclass</b> is a small class that only holds named fields. Use it for data that your own code made and already trusts. <b>Pydantic</b> is a library whose models look like dataclasses but check and convert every field when the object is created. Use it wherever data comes from outside: a request body, a config file, a model's JSON reply.</p>
+<pre><code class="lang-python">from dataclasses import dataclass
+from pydantic import BaseModel, Field, ValidationError
+
+
+@dataclass(frozen=True)
+class Reading:                     # data you already trust
+    name: str
+    value: float
+    unit: str
+
+
+class ChatRequest(BaseModel):      # data from outside: check it
+    message: str = Field(min_length=1, max_length=2000)
+    ticket_id: int | None = None   # an int, or nothing
+
+
+r = Reading("Hall", "21.5", "°C")  # wrong type, and nobody complains
+print(repr(r.value))
+
+ok = ChatRequest.model_validate({"message": "When do you open?", "ticket_id": "42"})
+print(ok)
+
+try:
+    ChatRequest.model_validate({"message": "", "ticket_id": "abc"})
+except ValidationError as e:
+    for err in e.errors():
+        print(err["loc"], err["msg"])</code></pre>
+<pre><code class="lang-text">'21.5'
+message='When do you open?' ticket_id=42
+('message',) String should have at least 1 character
+('ticket_id',) Input should be a valid integer, unable to parse string as an integer</code></pre>
+<p>Three things to notice. The dataclass accepted a string where a float was declared, because hints are not checked at run time. Pydantic turned the string <code>"42"</code> into the integer <code>42</code>: by default it converts when the meaning is clear, and it has a strict mode when you want no conversion (<a href="https://pydantic.dev/docs/validation/latest/concepts/models/">Pydantic docs, checked December 2026</a>). And one <code>ValidationError</code> lists every problem with its location, which is what an API should send back to the caller. One gap to know: Pydantic ignores fields it does not recognise, so a misspelled <em>optional</em> field silently becomes <code>None</code>. Set <code>model_config = ConfigDict(extra="forbid")</code> to reject unknown fields.</p>
+<div class="note"><p><b>Rule of thumb.</b> Validate once, at the edge, with Pydantic. Inside the system pass typed objects, not loose dicts. A dict with a misspelled key fails late and far away.</p></div>
+
+<h2>Close what you open, and keep secrets out of the code</h2>
+<p>A function opens a database connection, then an error happens three lines later. The connection is never returned. After enough errors no connection is left and the service hangs. A <b>context manager</b> is the fix: an object used with <code>with</code> that guarantees a clean-up step runs when the block ends, even if the block raises. A <b>generator</b> is a function that uses <code>yield</code> to hand out one item at a time and pause in between. You will meet both everywhere in AI code: <code>with</code> for clients, files and timers, generators for streaming text piece by piece (see <a href="#streaming">Streaming answers</a>).</p>
+<pre><code class="lang-python">import time
+from contextlib import contextmanager
+
+
+@contextmanager
+def timed(label: str):
+    start = time.perf_counter()
+    try:
+        yield                      # the body of the with block runs here
+    finally:                       # runs even if the body raises
+        print(f"{label}: {(time.perf_counter() - start) * 1000:.0f} ms")
+
+
+def sentences(text: str):
+    for part in text.split(". "):
+        print("  (making one)")
+        yield part.strip(".")      # hand over one item, then pause here
+
+
+with timed("first sentence"):
+    gen = sentences("Doors open at six. Bring your ticket. Ask the staff if you need help.")
+    print(next(gen))</code></pre>
+<pre><code class="lang-text">  (making one)
+Doors open at six
+first sentence: 0 ms</code></pre>
+<p>The line <code>@contextmanager</code> is a <b>decorator</b>: a line starting with <code>@</code> that wraps the function below it and adds behaviour. This one turns <code>timed</code> into something you can use with <code>with</code>.</p>
+<p>Only one sentence was made, because we asked for only one. That laziness is why generators suit model output: you can send the first words before the last ones exist.</p>
+<h3>One project, one environment</h3>
+<p>Two projects on your laptop need different versions of the same library. A <b>virtual environment</b> is a private folder of installed packages for one project. Today the usual tool is <code>uv</code>, which creates the environment, records exact versions in a lock file, and runs your code inside it (<a href="https://docs.astral.sh/uv/guides/projects/">uv project guide, checked December 2026</a>).</p>
+<pre><code class="lang-bash">uv init ai-lab                 # creates pyproject.toml and .python-version
+cd ai-lab
+uv add "fastapi[standard]" httpx   # installs into .venv and writes uv.lock
+uv run python main.py          # runs inside the environment</code></pre>
+<p>Commit <code>pyproject.toml</code> and <code>uv.lock</code>. Never commit <code>.venv</code>. The lock file is what makes your laptop, your teammate's laptop and the server install the same versions.</p>
+<h3>Secrets live in the environment, not in the repo</h3>
+<p>An API key pasted into a Python file stays in git history even after you delete it, and automated scanners look for keys in public repos. An <b>environment variable</b> is a named value the operating system hands to a process when it starts. Read secrets from there, and fail loudly at start-up if one is missing.</p>
+<pre><code class="lang-python">import os
+
+
+def require_env(name: str) -&gt; str:
+    value = os.environ.get(name, "").strip()
+    if not value or value.lower() in {"changeme", "your-key-here"}:
+        raise RuntimeError(f"Set the environment variable {name}")
+    return value</code></pre>
+<p>On your laptop the values usually sit in a <code>.env</code> file that is listed in <code>.gitignore</code>. In production they come from the platform's secret store. Never print a secret, and never put one in an error message or a URL. <a href="#privacy">Privacy and security</a> goes further.</p>
+
+<h2>HTTP is a request, a status code and some JSON</h2>
+<p>Your code calls a model provider and gets an exception with the number 429 in it. Is it your bug, their bug, or a signal to slow down? Every model call, most vector searches and every request from your own frontend is an HTTP exchange, so you need to read these codes fluently.</p>
+<p>HTTP is a simple conversation. The client sends one <b>request</b>. The server sends back one <b>response</b>. Each has a start line, some <b>headers</b> (named values that describe the message) and an optional <b>body</b>, which for APIs is almost always JSON text.</p>
+<figure class="diagram"><svg viewBox="0 0 860 262" role="img" aria-label="An HTTP request and its response side by side. The request has a start line with the method POST and the path /api/ask, headers for content type and authorization, and a JSON body with the message. The response has a start line with status 200 OK, headers for content type and request id, and a JSON body with the reply.">
+<text x="290" y="24" class="d-title d-mid">Request: client to server</text>
+<text x="670" y="24" class="d-title d-mid">Response: server to client</text>
+<text x="12" y="68" class="d-small">Start line</text>
+<text x="12" y="134" class="d-small">Headers</text>
+<text x="12" y="215" class="d-small">Body</text>
+<rect class="d-box d-msg" x="110" y="40" width="360" height="46"/>
+<text x="126" y="68">POST /api/ask</text>
+<text x="454" y="68" class="d-small" text-anchor="end">method and path</text>
+<rect class="d-box d-msg" x="110" y="96" width="360" height="72"/>
+<text x="126" y="124">Content-Type: application/json</text>
+<text x="126" y="150">Authorization: Bearer sk-...</text>
+<rect class="d-box d-msg" x="110" y="178" width="360" height="64"/>
+<text x="126" y="206">{"message": "When do you open?"}</text>
+<text x="126" y="230" class="d-small">JSON text, parsed by the server</text>
+<rect class="d-box d-ok" x="490" y="40" width="360" height="46"/>
+<text x="506" y="68">200 OK</text>
+<text x="834" y="68" class="d-small" text-anchor="end">status code</text>
+<rect class="d-box d-ok" x="490" y="96" width="360" height="72"/>
+<text x="506" y="124">Content-Type: application/json</text>
+<text x="506" y="150">X-Request-Id: 7f3a...</text>
+<rect class="d-box d-ok" x="490" y="178" width="360" height="64"/>
+<text x="506" y="206">{"reply": "...", "source": "rules"}</text>
+<text x="506" y="230" class="d-small">JSON text, parsed by the client</text>
+</svg><figcaption>Both messages have the same three parts. Read the status code first: it tells you whose problem it is before you look at the body.</figcaption></figure>
+<p>The <b>status code</b> is a three-digit verdict. The first digit is the family: 2xx worked, 4xx means the caller did something wrong, 5xx means the server failed (<a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status">MDN status code reference</a>). These are the ones you will meet every week:</p>
+<table><thead><tr><th>Code</th><th>Meaning</th><th>What to do in AI work</th></tr></thead><tbody>
+<tr><td>200</td><td>OK</td><td>Still check the body. A model can return 200 with an empty or cut-off answer.</td></tr>
+<tr><td>400, 422</td><td>The request is malformed or fails validation</td><td>Fix the request. Retrying the same bytes will fail again.</td></tr>
+<tr><td>401, 403</td><td>Not logged in, or not allowed</td><td>Check the key or session. Do not retry.</td></tr>
+<tr><td>413</td><td>Body too large</td><td>Your own API should send this before parsing a huge upload.</td></tr>
+<tr><td>429</td><td>Too many requests</td><td>Slow down. Wait for the time in the <code>Retry-After</code> header if there is one.</td></tr>
+<tr><td>500, 502, 503, 504</td><td>The server or something behind it failed or timed out</td><td>Often worth one careful retry or a backup provider. See <a href="#reliability">Timeouts, retries and fallbacks</a>.</td></tr>
+</tbody></table>
+<p>In Python, <code>requests</code> is the classic HTTP library and you will see it in older code. It is blocking only. <code>httpx</code> has nearly the same interface and also has an async client, so this course uses it. In 2026 the Pydantic team started <code>httpx2</code>, a maintained continuation with almost the same interface (<a href="https://github.com/pydantic/httpx2">httpx2 project, checked December 2026</a>). The ideas here apply to both. The example below talks to a fake provider built into the script, so it runs with no key and no network. A real provider call needs an API key; <a href="#model-apis">Calling models from code</a> covers that.</p>
+<pre><code class="lang-python">import httpx
+
+
+def fake_provider(request: httpx.Request) -&gt; httpx.Response:
+    """Stands in for a model provider so this runs with no key and no network."""
+    if request.headers.get("authorization") != "Bearer test-key":
+        return httpx.Response(401, json={"error": "bad key"})
+    if request.url.path == "/busy":
+        return httpx.Response(429, headers={"retry-after": "2"},
+                              json={"error": "slow down"})
+    return httpx.Response(200, json={"text": "Hello", "tokens": 3})
+
+
+client = httpx.Client(
+    base_url="https://provider.example",
+    headers={"Authorization": "Bearer test-key"},
+    timeout=httpx.Timeout(10.0, connect=3.0),
+    transport=httpx.MockTransport(fake_provider),   # remove to use the real network
+)
+
+r = client.post("/v1/answer", json={"prompt": "Say hello"})
+print(r.status_code, r.headers["content-type"], r.json())
+
+r = client.post("/busy", json={"prompt": "Say hello"})
+print(r.status_code, "retry after", r.headers["retry-after"], "s")
+try:
+    r.raise_for_status()
+except httpx.HTTPStatusError as e:
+    print("raised:", type(e).__name__)
+client.close()</code></pre>
+<pre><code class="lang-text">200 application/json {'text': 'Hello', 'tokens': 3}
+429 retry after 2 s
+raised: HTTPStatusError</code></pre>
+<p><code>raise_for_status()</code> turns a 4xx or 5xx response into a Python exception, so a failure cannot pass silently.</p>
+<p>Two production habits are already in this small script. First, <b>always set a timeout</b>. httpx gives up after 5 seconds of network silence by default, and lets you set separate limits for connecting, reading, writing and waiting for a free connection (<a href="https://www.python-httpx.org/advanced/timeouts/">httpx timeouts</a>). These limits are about silence, not total time: a server that sends one byte every few seconds never trips them. The section on deadlines below fixes that. The older <code>requests</code> library waits forever unless you pass one. Second, <b>create one client and reuse it</b>. A client keeps connections open in a pool. Without one, every call opens a new connection and repeats the encryption handshake, which the httpx docs warn about (<a href="https://www.python-httpx.org/advanced/clients/">httpx clients</a>).</p>
+<div class="repo"><h3>In the companion app: one client, two clocks</h3>
+<p>Open <code>OpenAICompatible</code> in <code>project/app/providers.py</code>. It creates one <code>httpx.AsyncClient</code> when the app starts and uses it for every call, with a 10 second limit and a shorter 3 second limit for connecting. The key comes from the environment (<code>from_env()</code>), never from the code. If the status is not 200, the error carries only the status code, so the provider's error text does not reach the user or the logs.</p>
+<p>The second clock is in <code>project/app/pipeline.py</code>: <code>asyncio.wait_for</code> around each piece of the answer, and a limit on the whole answer. The client's timeouts only notice silence. The pipeline's limits notice an answer that never ends. One thing to add before real use: the shared client is never closed at shutdown.</p></div>
+
+<h2>FastAPI turns a function into an endpoint</h2>
+<p>You want a browser to send a question and get an answer back. <b>FastAPI</b> is a Python web framework that does this from type hints: you write a function with a Pydantic model as its parameter, and FastAPI does the parsing, validation and error responses.</p>
+<pre><code class="lang-python">from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+app = FastAPI()
+
+
+class Question(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+
+
+class Answer(BaseModel):
+    reply: str
+    source: str
+
+
+@app.get("/healthz")
+async def healthz():
+    return {"status": "ok"}
+
+
+@app.post("/api/ask", response_model=Answer)
+async def ask(q: Question):
+    if "password" in q.message.lower():
+        raise HTTPException(status_code=400, detail="Please do not send passwords.")
+    return Answer(reply=f"You asked: {q.message}", source="rules")</code></pre>
+<p>The <code>@app.get</code> and <code>@app.post</code> lines are decorators too: they tell FastAPI which method and path call which function. Save it as <code>main.py</code> and run <code>uv run fastapi dev main.py</code> (<a href="https://fastapi.tiangolo.com/tutorial/first-steps/">FastAPI first steps, checked December 2026</a>). Open <code>http://127.0.0.1:8000/docs</code> and you get a page where you can try each endpoint, generated from the same type hints. Here are three requests and what came back (for the 422, only the message from the error body):</p>
+<pre><code class="lang-text">POST /api/ask {"message": "Is there parking?"}
+  200 {'reply': 'You asked: Is there parking?', 'source': 'rules'}
+POST /api/ask {"message": ""}
+  422 String should have at least 1 character
+POST /api/ask {"message": "my password is x"}
+  400 {'detail': 'Please do not send passwords.'}</code></pre>
+<p>You wrote no validation code for the 422. The <code>Question</code> model is the contract, and the <code>response_model</code> is a contract in the other direction: fields that are not in <code>Answer</code> never leave the server, which protects you from leaking an internal field by accident.</p>
+<p>A piece of code that wraps every request, before and after the endpoint, is called <b>middleware</b>. Login checks, rate limits and request ids usually live there.</p>
+<p>Notice <code>async def</code>. FastAPI accepts both <code>def</code> and <code>async def</code> endpoints and treats them very differently. To see why, you need the event loop.</p>
+
+<h2>One thread serves everyone who is waiting</h2>
+<p>A chat request spends its life waiting. In a typical model call the server works for a few milliseconds, then waits several seconds for the provider. If the server gave each waiting request its own operating system thread, a thousand slow chats would need a thousand threads, each with its own memory. <code>asyncio</code> does something cheaper: one thread, and a scheduler called the <b>event loop</b> that switches between tasks whenever one of them has to wait.</p>
+<p>The words you need:</p>
+<ul>
+<li>A <b>coroutine function</b> is defined with <code>async def</code>. Calling it does not run it. It gives you a <b>coroutine</b>: an object that can be run, paused and continued.</li>
+<li><code>await</code> means "I need this result and I may have to wait for it. Let others run meanwhile."</li>
+<li>A <b>task</b> is a coroutine that the event loop has been asked to run. The loop keeps a queue of tasks that are ready.</li>
+</ul>
+<figure class="diagram"><svg viewBox="0 0 820 310" role="img" aria-label="The event loop cycle. The loop takes the next task from the ready queue and runs it. When the task reaches an await it is parked and waits for the network. When the answer arrives the task goes back to the ready queue. A blocking call never reaches await, so the loop stays inside that one task and everything else stands still.">
+<path class="d-line ok" marker-end="url(#arrow)" d="M705 70 V36 H115 V70"/>
+<text x="410" y="26" class="d-mid">The answer arrives, so the task is ready again</text>
+<rect class="d-box" x="20" y="72" width="190" height="88"/>
+<text x="115" y="106" class="d-title d-mid">Ready queue</text>
+<text x="115" y="132" class="d-small d-mid">tasks that can run now</text>
+<rect class="d-box d-msg" x="315" y="72" width="190" height="88"/>
+<text x="410" y="106" class="d-title d-mid">Event loop</text>
+<text x="410" y="132" class="d-small d-mid">runs ONE task at a time</text>
+<rect class="d-box d-info" x="610" y="72" width="190" height="88"/>
+<text x="705" y="106" class="d-title d-mid">Parked at await</text>
+<text x="705" y="132" class="d-small d-mid">waiting for the network</text>
+<path class="d-line" marker-end="url(#arrow)" d="M210 116 H313"/>
+<text x="262" y="104" class="d-small d-mid">next task</text>
+<path class="d-line" marker-end="url(#arrow)" d="M505 116 H608"/>
+<text x="557" y="104" class="d-small d-mid">hits await</text>
+<path class="d-line bad d-dash" marker-end="url(#arrow)" d="M410 160 V226"/>
+<text x="424" y="198" class="d-small">no await for 2 seconds?</text>
+<rect class="d-box d-bad" x="120" y="228" width="580" height="68"/>
+<text x="410" y="256" class="d-mid">A blocking call never reaches await. The loop stays inside that</text>
+<text x="410" y="280" class="d-mid">one task. The ready queue and the parked tasks all stand still.</text>
+</svg><figcaption>The loop never interrupts a task. A task gives control back only at an <code>await</code> that really has to wait. This is called cooperative scheduling. It explains both the speed and the danger.</figcaption></figure>
+<p>Here is the benefit, measured. <code>asyncio.sleep</code> stands in for a network wait.</p>
+<pre><code class="lang-python">import asyncio
+import time
+
+
+async def ask_model(name: str, seconds: float) -&gt; str:
+    print(f"  {name}: sent")
+    await asyncio.sleep(seconds)          # stands in for waiting on the network
+    print(f"  {name}: answer arrived")
+    return f"{name} done"
+
+
+async def main():
+    start = time.perf_counter()
+    await ask_model("a", 1.0)             # one after the other
+    await ask_model("b", 1.0)
+    print(f"one by one: {time.perf_counter() - start:.1f} s")
+
+    start = time.perf_counter()
+    results = await asyncio.gather(ask_model("a", 1.0), ask_model("b", 1.0))
+    print(f"together:   {time.perf_counter() - start:.1f} s", results)
+
+
+asyncio.run(main())</code></pre>
+<pre><code class="lang-text">  a: sent
+  a: answer arrived
+  b: sent
+  b: answer arrived
+one by one: 2.0 s
+  a: sent
+  b: sent
+  a: answer arrived
+  b: answer arrived
+together:   1.0 s ['a done', 'b done']</code></pre>
+<p><code>asyncio.gather</code> starts several coroutines as tasks and waits for all of them. Both requests were sent before either answer arrived, so two seconds of waiting took one second of clock time. No second thread was involved, and the loop was idle while both were parked, so it could have served many more.</p>
+<div class="note"><p><b>Async does not make anything faster.</b> One model call takes just as long. Async lets one process hold many waits at the same time. It helps only when the work is waiting.</p></div>
+
+<h2>One blocking call freezes every user</h2>
+<p>Now the price. Because the loop never interrupts a task, a task that waits <em>without</em> <code>await</code> keeps the only thread. A <b>blocking call</b> is any call that makes the thread wait or work for a long time without giving control back: <code>time.sleep</code>, <code>requests.get</code>, a classic database driver (the library that talks to the database), reading a large file, or heavy maths in pure Python. The Python docs put it plainly: blocking code "should not be called directly from the event loop thread", because a one second call delays every other task by one second (<a href="https://docs.python.org/3/library/asyncio-dev.html">Developing with asyncio</a>).</p>
+<p>You can measure it. The heartbeat below asks to wake every 100 ms and records how late each wake-up is. Every other request on the same loop is late by about as much.</p>
+<pre><code class="lang-python">import asyncio
+import time
+
+
+def slow_query() -&gt; str:
+    time.sleep(2.0)                  # stands in for a blocking database driver
+    return "row"
+
+
+async def heartbeat(gaps: list[float]):
+    """Wakes every 100 ms and records how late each wake-up was."""
+    while True:
+        t = time.perf_counter()
+        await asyncio.sleep(0.1)
+        gaps.append(time.perf_counter() - t - 0.1)
+
+
+async def measure(label: str, handler):
+    gaps: list[float] = []
+    beat = asyncio.create_task(heartbeat(gaps))
+    await asyncio.sleep(0.3)
+    await handler()
+    await asyncio.sleep(0.3)
+    beat.cancel()
+    print(f"{label}: worst heartbeat delay {max(gaps) * 1000:.0f} ms")
+
+
+async def on_the_loop():
+    slow_query()                             # holds the only thread for 2 s
+
+
+async def in_a_thread():
+    await asyncio.to_thread(slow_query)      # the loop stays free
+
+
+asyncio.run(measure("called directly", on_the_loop))
+asyncio.run(measure("asyncio.to_thread", in_a_thread))</code></pre>
+<pre><code class="lang-text">called directly: worst heartbeat delay 2003 ms
+asyncio.to_thread: worst heartbeat delay 4 ms</code></pre>
+<p><code>asyncio.to_thread(f, args)</code> runs a normal function in a worker thread and gives you something to <code>await</code>. The function still takes two seconds, but the loop is free during them. Now try it yourself. Start with the first preset, then change one control at a time and guess the result first.</p>
+<div class="lab" data-lab="python-async-loop" data-title="Freeze the health check, then free it" data-goal="Pick how the handler waits. Watch the top two rows: the event loop and the health check. Find out why ten half-second queries are as bad as one long one, and what a small thread pool costs you."></div>
+<p>What the lab should have shown you (use the presets with ten requests):</p>
+<ul>
+<li><b>Blocking waits add up.</b> Ten requests with a half-second blocking query hold the loop for five seconds. The health check that arrived a quarter of a second in is answered last, after nearly five.</li>
+<li><b>Awaited waits overlap.</b> The same ten requests finish in about half a second, and the loop is idle nearly all that time.</li>
+<li><b>Threads keep the loop free but have a ceiling.</b> With four threads, only four waits run at once. The rest queue for a thread.</li>
+<li><b>CPU work blocks too.</b> Raise "Python work" to 200 ms and even the awaited version delays the health check, because each of the ten requests holds the loop for 200 ms in total.</li>
+</ul>
+<p>Blocking calls hide well, because the line looks innocent. <code>load_order(id)</code> does not tell you that it talks to a database. For every function you call inside <code>async def</code>, ask what it does at the bottom: network, disk, database or arithmetic. Waiting for a free connection counts too. A connection pool is a fixed set of open database connections that requests share, and a request can queue for one. Good pools let you set how long that wait may last (<a href="https://www.psycopg.org/psycopg3/docs/api/pool.html">psycopg's pool</a>, for the Postgres database, has a <code>timeout</code> setting).</p>
+<p>Here is the ticket service from the first paragraph as a small app, served by a real uvicorn server (uvicorn is the program that receives web requests and passes them to a FastAPI app). While one request for seats was waiting on a 2 second query, a second client asked for <code>/healthz</code>:</p>
+<pre><code class="lang-text">blocking: /healthz took 1814 ms
+threaded: /healthz took 17 ms</code></pre>
+<p>The full module is below. Save it as <code>seats.py</code>, because the test section uses it. The two versions of the endpoint differ in one line.</p>
+<pre><code class="lang-python">import asyncio
+import time
+
+from fastapi import FastAPI
+
+QUERY_SECONDS = 2.0
+
+
+def read_seats(show: str) -&gt; int:
+    time.sleep(QUERY_SECONDS)        # a blocking driver waiting on a slow database
+    return 12
+
+
+def make_app(threaded: bool) -&gt; FastAPI:
+    app = FastAPI()
+
+    @app.get("/healthz")
+    async def healthz():
+        return {"status": "ok"}
+
+    if threaded:
+        @app.get("/seats/{show}")
+        async def seats(show: str):
+            return {"free": await asyncio.to_thread(read_seats, show)}
+    else:
+        @app.get("/seats/{show}")
+        async def seats(show: str):
+            return {"free": read_seats(show)}
+
+    return app</code></pre>
+<p>The health check touches no database, and it still froze. It needs the loop to run it, and the loop was inside <code>read_seats</code>. If a platform restarts containers that fail their health check, it now kills a server that was only waiting.</p>
+<h3>Where FastAPI runs your code</h3>
+<p>FastAPI already knows this trick. If you declare an endpoint or a dependency with plain <code>def</code>, FastAPI runs it "in an external threadpool that is then awaited" so that it cannot block the loop (<a href="https://fastapi.tiangolo.com/async/">FastAPI: concurrency and async / await</a>). If you declare it with <code>async def</code>, FastAPI trusts you and runs it directly on the loop. Middleware written as a class with <code>async def __call__</code> also runs on the loop.</p>
+<figure class="diagram"><svg viewBox="0 0 840 320" role="img" aria-label="Where code runs in a FastAPI service. The event loop is a single thread that runs async def endpoints, async middleware and all code between awaits. Blocking work is handed to a thread pool, which runs def endpoints, def dependencies, blocking drivers and old SDKs. Heavy CPU work such as parsing a large PDF or a long pure-Python loop is handed to other processes for real parallel work.">
+<rect class="d-box d-msg" x="20" y="40" width="260" height="250"/>
+<text x="150" y="72" class="d-title d-mid">Event loop: 1 thread</text>
+<text x="38" y="110">async def endpoints</text>
+<text x="38" y="138">async middleware</text>
+<text x="38" y="166">all code between awaits</text>
+<text x="38" y="226" class="d-small">Must never wait without</text>
+<text x="38" y="246" class="d-small">await, or compute for long.</text>
+<rect class="d-box d-info" x="430" y="40" width="390" height="112"/>
+<text x="448" y="68" class="d-title">Thread pool: many waits at once</text>
+<text x="448" y="96">def endpoints and def dependencies</text>
+<text x="448" y="120">blocking drivers, files, old SDKs</text>
+<text x="448" y="142" class="d-small">FastAPI default: 40 threads</text>
+<rect class="d-box" x="430" y="178" width="390" height="112"/>
+<text x="448" y="206" class="d-title">Other processes: real parallel CPU</text>
+<text x="448" y="234">parsing a large PDF, image work</text>
+<text x="448" y="258">heavy loops in pure Python</text>
+<text x="448" y="280" class="d-small">costs memory and start-up time</text>
+<path class="d-line" marker-end="url(#arrow)" d="M280 96 H428"/>
+<text x="354" y="84" class="d-small d-mid">to_thread(f)</text>
+<path class="d-line" marker-end="url(#arrow)" d="M280 234 H428"/>
+<text x="354" y="222" class="d-small d-mid">process pool</text>
+</svg><figcaption>The loop hands work over and keeps serving. An SDK is a company's own code library for calling its service. Long waits and heavy computing belong in the boxes on the right, or behind an <code>await</code> on an async library.</figcaption></figure>
+<p>Thread pools are not endless. FastAPI's pool for <code>def</code> endpoints comes from the AnyIO library and allows 40 threads by default (<a href="https://anyio.readthedocs.io/en/stable/threads.html">AnyIO threads</a>). <code>asyncio.to_thread</code> uses a different pool, whose default size is the number of CPUs plus 4, capped at 32 (<a href="https://docs.python.org/3/library/concurrent.futures.html">concurrent.futures docs</a>). When a pool is full, new work queues, as you saw in the lab. A pool shared by unrelated jobs is a classic trap: one slow job starves the others. <a href="#scale">Speed, scale and cost</a> returns to pools and queues.</p>
+<h3>CPU work is different from waiting</h3>
+<p>Standard Python lets only one thread run Python code at a time. This rule is called the GIL, the global interpreter lock. A thread that waits on the network releases it, so threads are fine for waiting. A thread that computes in pure Python keeps taking it, so threads do not make CPU work parallel. I ran the same 0.45 second pure-Python loop three ways on Python 3.12 (your numbers will differ a little):</p>
+<table><thead><tr><th>Where the CPU work ran</th><th>Time taken</th><th>Worst heartbeat delay</th></tr></thead><tbody>
+<tr><td>On the event loop</td><td>0.44 s</td><td>437 ms</td></tr>
+<tr><td>In a thread (<code>asyncio.to_thread</code>)</td><td>0.45 s</td><td>20 ms</td></tr>
+<tr><td>In another process (<code>ProcessPoolExecutor</code>)</td><td>0.46 s</td><td>1 ms</td></tr>
+</tbody></table>
+<p>A thread already rescues the loop, because Python forces threads to take turns every few milliseconds. But the two threads share one CPU's worth of Python, so under load everything slows together. For heavy work, use a process pool or a separate worker service. Libraries such as NumPy and most model runtimes release the GIL inside their native code (the compiled parts, not written in Python), so they behave well in threads. Python also has an optional free-threaded build without the GIL; check that every library you depend on supports it before you rely on it. The <a href="https://docs.python.org/3/library/asyncio-task.html">asyncio.to_thread docs</a> describe how the GIL and native code affect the loop.</p>
+<div class="repo"><h3>In the companion app: CPU work on the loop, small enough to ignore</h3>
+<p><code>respond()</code> in <code>project/app/pipeline.py</code> calls <code>index.search()</code> directly, so the search runs on the event loop. That is pure Python arithmetic, the kind of work this chapter warns about. With the app's eight notes I measured about 0.2 ms for one search, so nobody can notice. Then I copied the notes until there were 10,000. One search took about 180 ms, and every other user would wait through it.</p>
+<p>The rule is to measure, not to panic. The code is right for eight notes. Before the library grows, move the search to a thread, or better, to a search engine built for it.</p></div>
+<div class="try"><h3>Try it: free the loop in an order lookup</h3>
+<p>The endpoint function below answers "where is my order?". It has three blocking calls, faked here with <code>time.sleep</code>. Rewrite <code>status</code> so that nothing blocks the event loop. Which two calls can also run at the same time?</p>
+<pre><code class="lang-python">import time
+
+
+def load_order(order_id):       # stands in for a blocking database driver
+    time.sleep(0.3)
+    return {"id": order_id, "total": 40}
+
+def ask_courier(order_id):      # stands in for requests.get
+    time.sleep(0.3)
+    return "on the way"
+
+def write_audit(line):          # stands in for a slow shared disk
+    time.sleep(0.2)
+
+
+async def status(order_id):
+    order = load_order(order_id)
+    place = ask_courier(order_id)
+    write_audit(f"looked up {order_id}")
+    return {**order, "place": place}</code></pre>
+<details><summary>Show one solution</summary>
+<pre><code class="lang-python">async def status(order_id):
+    order, place = await asyncio.gather(
+        asyncio.to_thread(load_order, order_id),
+        asyncio.to_thread(ask_courier, order_id))
+    await asyncio.to_thread(write_audit, f"looked up {order_id}")
+    return {**order, "place": place}</code></pre>
+<p>Add <code>import asyncio</code> at the top. The order and the courier do not depend on each other, so they can wait together. The audit line comes last, because it should record only a lookup that worked. I measured both versions with the heartbeat from above. Before: 0.8 s for the request and a worst stall of 810 ms. After: 0.5 s and 1 ms.</p>
+<p>The file write is the call most people miss, because it is fast on a laptop. In real code, also give the driver and the HTTP call their own time limits. An async driver and an async HTTP client are the deeper fix, but they change more code. Threads first, async libraries later.</p>
+</details></div>
+
+<h2>Start many calls, limit them, and give up on time</h2>
+<p>You need embeddings (lists of numbers that capture what a text means, used for search) for 200 documents. One at a time is slow. All at once gets you a wall of 429 responses, because the provider accepts only so many calls together. You need three controls: a safe way to start a group, a limit on how many run at once, and a deadline.</p>
+<h3>TaskGroup: a group that fails as one</h3>
+<p><code>asyncio.gather</code> has a sharp edge. If one task raises, <code>gather</code> raises at once, but the other tasks "won't be cancelled and will continue to run" (<a href="https://docs.python.org/3/library/asyncio-task.html">asyncio docs</a>). They keep spending money in the background. <code>asyncio.TaskGroup</code>, available since Python 3.11, cancels the remaining tasks when one fails and waits until all of them have really stopped.</p>
+<p>Here is one task that fails after 0.1 s beside one that needs 0.5 s, first with <code>gather</code>, then with <code>TaskGroup</code>:</p>
+<pre><code class="lang-python">import asyncio
+
+
+async def step(name: str, seconds: float, fail: bool = False):
+    try:
+        await asyncio.sleep(seconds)
+        if fail:
+            raise ValueError(f"{name} failed")
+        print(f"  {name} finished")
+    except asyncio.CancelledError:
+        print(f"  {name} was cancelled")
+        raise
+
+
+async def main():
+    try:
+        await asyncio.gather(step("fast", 0.1, fail=True), step("slow", 0.5))
+    except ValueError as e:
+        print("gather raised:", e)
+    await asyncio.sleep(0.6)              # give the forgotten task time to end
+
+    try:
+        async with asyncio.TaskGroup() as tg:
+            tg.create_task(step("fast", 0.1, fail=True))
+            tg.create_task(step("slow", 0.5))
+    except* ValueError as group:          # note the star
+        print("TaskGroup raised:", group.exceptions)
+
+
+asyncio.run(main())</code></pre>
+<pre><code class="lang-text">gather raised: fast failed
+  slow finished
+  slow was cancelled
+TaskGroup raised: (ValueError('fast failed'),)</code></pre>
+<p>Read the output from the top. After <code>gather</code> raised, the slow task still ran to the end and printed "slow finished". Inside the <code>TaskGroup</code>, the same failure cancelled it.</p>
+<p>Several tasks can fail at once, so <code>TaskGroup</code> wraps the errors in an <code>ExceptionGroup</code>. A plain <code>except ValueError</code> does not catch it. Use <code>except*</code>, which looks inside the group.</p>
+<p>Use <code>TaskGroup</code> when the tasks belong together and one failure makes the rest pointless. Use <code>gather(..., return_exceptions=True)</code> when you want every result and will inspect failures one by one.</p>
+<h3>Semaphore: only so many at once</h3>
+<p>A <b>semaphore</b> is a counter with a fixed number of places. A task takes a place to enter and gives it back when it leaves. If none is free, it waits. In code, <code>async with limit:</code> takes a place and returns it when the block ends. It is the async form of <code>with</code>.</p>
+<pre><code class="lang-python">import asyncio
+import time
+
+in_flight = 0
+peak = 0
+
+
+async def embed(i: int, limit: asyncio.Semaphore) -&gt; int:
+    global in_flight, peak
+    async with limit:                     # wait here if 5 calls are already out
+        in_flight += 1
+        peak = max(peak, in_flight)
+        await asyncio.sleep(0.2)          # stands in for the provider call
+        in_flight -= 1
+    return i
+
+
+async def main():
+    limit = asyncio.Semaphore(5)
+    start = time.perf_counter()
+    async with asyncio.TaskGroup() as tg:
+        tasks = [tg.create_task(embed(i, limit)) for i in range(20)]
+    print(f"{len(tasks)} calls, peak {peak} at once, {time.perf_counter() - start:.1f} s")
+
+
+asyncio.run(main())</code></pre>
+<pre><code class="lang-text">20 calls, peak 5 at once, 0.8 s</code></pre>
+<div class="lab" data-lab="python-async-limit" data-title="Find the right limit" data-goal="Move your limit below, onto and above what the provider accepts. Then switch the limit off, which is what a plain gather over a long list does."></div>
+<h3>Timeouts and cancellation</h3>
+<p>A provider that never answers holds a request, a connection and a semaphore place forever. Every <code>await</code> on something outside your process needs a deadline. <code>asyncio.timeout</code> (Python 3.11 and later) sets one for a whole block:</p>
+<pre><code class="lang-python">import asyncio
+import time
+
+
+async def call_provider(name: str, seconds: float) -&gt; str:
+    try:
+        await asyncio.sleep(seconds)
+        return f"answer from {name}"
+    except asyncio.CancelledError:
+        print(f"  {name}: cancelled, closing the connection")
+        raise                              # always pass cancellation on
+
+
+async def answer(budget: float) -&gt; str:
+    start = time.perf_counter()
+    try:
+        async with asyncio.timeout(budget / 2):        # half for the first try
+            return await call_provider("provider A", 30)
+    except TimeoutError:
+        left = budget - (time.perf_counter() - start)
+        print(f"  A was silent, {left:.1f} s left for B")
+    try:
+        async with asyncio.timeout(left):
+            return await call_provider("provider B", 0.5)
+    except TimeoutError:
+        return "saved answer"              # the fallback needs no network
+
+
+print(asyncio.run(answer(budget=8.0)))</code></pre>
+<pre><code class="lang-text">  provider A: cancelled, closing the connection
+  A was silent, 4.0 s left for B
+answer from provider B</code></pre>
+<p>When the deadline passes, asyncio <b>cancels</b> the task: it raises <code>asyncio.CancelledError</code> inside it at the <code>await</code> where it is parked. Two rules follow. Never swallow <code>CancelledError</code>: catch it only to clean up, then <code>raise</code>, or the timeout silently stops working. <code>CancelledError</code> is a kind of <code>BaseException</code>, not of <code>Exception</code>. So <code>except Exception</code> lets it pass, but a bare <code>except:</code> or <code>except BaseException</code> swallows it. And notice that the first timeout is half the budget, not all of it. If the first try may use the whole budget, the backup never gets a turn. <a href="#reliability">Timeouts, retries and fallbacks</a> builds on this.</p>
+<div class="warn"><p><b>A thread cannot be cancelled.</b> If you time out <code>await asyncio.to_thread(stuck_query)</code>, your coroutine moves on, but the thread keeps running until the function returns. I measured it: the caller gave up after 0.5 s and the thread was still busy a second later. A blocking call needs its own limit as well, such as the driver's connect and statement timeouts. Otherwise stuck calls fill the thread pool one by one.</p></div>
+<div class="try"><h3>Try it: predict the clock</h3>
+<p>Three coroutines wait 1, 2 and 3 seconds. How long does each version take? (a) <code>await gather(w(1), w(2), w(3))</code>. (b) Three awaits in a row. (c) <code>a = w(1); b = w(2); await a; await b</code>. (d) The same as (c) but with <code>asyncio.create_task(w(1))</code> and <code>asyncio.create_task(w(2))</code>.</p>
+<details><summary>Show one solution</summary>
+<p>Measured: (a) 3.0 s, (b) 6.0 s, (c) 3.0 s, (d) 2.0 s. The surprise is (c). Calling a coroutine function does not start it, so <code>a</code> and <code>b</code> only begin when each is awaited, one after the other: 1 + 2. In (d), <code>create_task</code> hands both to the loop at once, so they overlap and the total is the longest one. Only tasks run side by side.</p>
+</details></div>
+<div class="try"><h3>Try it: a batch that survives slow calls</h3>
+<p>Write <code>embed_safely</code> so that 50 calls run at most 5 at a time, each gives up after 2 seconds, and one hung call does not lose the other results. In the test, make every tenth call hang.</p>
+<details><summary>Show one solution</summary>
+<pre><code class="lang-python">import asyncio
+
+
+async def embed(i: int) -&gt; list[float]:
+    await asyncio.sleep(5.0 if i % 10 == 7 else 0.2)   # every tenth call hangs
+    return [float(i)]
+
+
+async def embed_safely(i: int, limit: asyncio.Semaphore) -&gt; list[float] | None:
+    async with limit:
+        try:
+            async with asyncio.timeout(2.0):
+                return await embed(i)
+        except TimeoutError:
+            return None         # do not sink the batch
+
+
+async def main():
+    limit = asyncio.Semaphore(5)
+    results = await asyncio.gather(*(embed_safely(i, limit) for i in range(50)))
+    good = [r for r in results if r is not None]
+    print(f"{len(good)} of {len(results)} succeeded")
+
+
+asyncio.run(main())</code></pre>
+<p>Output: <code>45 of 50 succeeded</code>. The timeout sits inside the semaphore, so a hung call gives its place back after 2 seconds. In real code, return a small result object that says why a call failed.</p>
+</details></div>
+
+<h2>Test the loop, not only the answer</h2>
+<p>The blocking endpoint returned the right answer every time. Any test that only checks the response would pass. The bug is in <em>when</em> things run, so a test has to look at time.</p>
+<p>First the basics. pytest cannot run an <code>async def</code> test by itself. The <code>pytest-asyncio</code> plugin runs it on an event loop when you mark it with <code>@pytest.mark.asyncio</code>, or mark nothing and set <code>asyncio_mode = "auto"</code> (<a href="https://pytest-asyncio.readthedocs.io/en/stable/concepts.html">pytest-asyncio concepts</a>). To call a FastAPI app inside an async test, use <code>httpx.AsyncClient</code> with <code>ASGITransport</code>, which talks to the app in memory with no server and no port (<a href="https://fastapi.tiangolo.com/advanced/async-tests/">FastAPI async tests</a>).</p>
+<p>Now the test that catches the freeze. It reuses the heartbeat idea: while one slow request is handled, how long did the loop stand still?</p>
+<pre><code class="lang-python">import asyncio
+import time
+
+import httpx
+import pytest
+
+from seats import make_app
+
+
+async def worst_stall(threaded: bool) -&gt; float:
+    """Send one slow request and return the longest time the loop stood still."""
+    worst = 0.0
+
+    async def heartbeat():
+        nonlocal worst
+        while True:
+            t = time.perf_counter()
+            await asyncio.sleep(0.01)
+            worst = max(worst, time.perf_counter() - t - 0.01)
+
+    beat = asyncio.create_task(heartbeat())
+    await asyncio.sleep(0.05)                # let the heartbeat start first
+    transport = httpx.ASGITransport(app=make_app(threaded))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        r = await client.get("/seats/hamlet")
+    await asyncio.sleep(0.05)                # let it record the last gap
+    beat.cancel()
+    assert r.status_code == 200
+    return worst
+
+
+@pytest.mark.asyncio
+async def test_threaded_endpoint_keeps_the_loop_free(monkeypatch):
+    monkeypatch.setattr("seats.QUERY_SECONDS", 0.3)
+    assert await worst_stall(threaded=True) &lt; 0.1
+
+
+@pytest.mark.asyncio
+async def test_blocking_endpoint_is_caught(monkeypatch):
+    monkeypatch.setattr("seats.QUERY_SECONDS", 0.3)
+    assert await worst_stall(threaded=False) &gt; 0.25</code></pre>
+<pre><code class="lang-text">2 passed, 1 warning in 1.02s</code></pre>
+<p>The test uses <code>seats.py</code> from above, with the fake query time turned down to 0.3 s to stay quick. <code>monkeypatch</code> is a pytest helper that changes a value for one test and puts it back afterwards. The warning comes from an older library in the test setup, not from this code. My first version of this helper passed for the wrong reason: without the two short sleeps the heartbeat never got a turn, measured nothing and reported zero stall for the blocking version too. Before you trust a timing test, prove that it catches the bug, as the second test does.</p>
+<p>Two more tools for async bugs:</p>
+<ul>
+<li><b>Debug mode.</b> Run with <code>asyncio.run(main(), debug=True)</code> or set <code>PYTHONASYNCIODEBUG=1</code>. asyncio then logs every step that holds the loop longer than 100 ms, with the name of the coroutine. For a 0.3 s <code>time.sleep</code> in a handler I got <code>Executing &lt;Task ... coro=&lt;handler() ...&gt; took 0.309 seconds</code>. Use it in development.</li>
+<li><b>Measure loop lag in production.</b> The heartbeat is a real monitoring technique. Export its worst delay as a metric and alert on it. <a href="#operate">CI, deployment and monitoring</a> covers metrics and alerts.</li>
+</ul>
+
+<h2>Common mistakes, and when async is the wrong tool</h2>
+<table><thead><tr><th>Mistake</th><th>What you see</th><th>Fix</th></tr></thead><tbody>
+<tr><td>Blocking call inside <code>async def</code></td><td>Everything is slow together. Health checks time out.</td><td>Use an async library, or <code>await asyncio.to_thread(...)</code>.</td></tr>
+<tr><td><code>async def</code> endpoint that only calls blocking code</td><td>Worse than plain <code>def</code>: it runs on the loop.</td><td>Declare it <code>def</code>. FastAPI moves it to the thread pool.</td></tr>
+<tr><td>Forgetting <code>await</code></td><td><code>RuntimeWarning: coroutine ... was never awaited</code>, and the work never happens.</td><td>Treat this warning as an error in tests.</td></tr>
+<tr><td><code>create_task</code> without keeping the result</td><td>A background task sometimes vanishes half way.</td><td>Keep a reference, or use a <code>TaskGroup</code>. The loop holds only weak references to tasks, which do not stop Python from deleting them.</td></tr>
+<tr><td>Catching <code>CancelledError</code> (or a bare <code>except:</code>) and continuing</td><td>Timeouts stop working. Shutdown hangs.</td><td>Clean up, then <code>raise</code>.</td></tr>
+</tbody></table>
+<h3>When you would not use async</h3>
+<ul>
+<li><b>A script or batch job that does one thing at a time.</b> Plain blocking code is easier to read and debug.</li>
+<li><b>Work that is mostly CPU.</b> Parsing, image processing and local model inference need threads, processes or a worker service, depending on whether the library releases the GIL. Async adds nothing.</li>
+<li><b>Your key library is blocking only.</b> Write <code>def</code> endpoints and let the thread pool carry them. The FastAPI docs say the same: if you do not know, use normal <code>def</code>.</li>
+<li><b>The team cannot yet tell blocking from non-blocking calls.</b> With async, one mistake can stop the whole service. Add the heartbeat test and debug mode first.</li>
+</ul>
+<p>For a chat service that spends its time waiting for model providers, async is a good default. For every line inside an <code>async def</code>, ask: does this wait or compute, and where? If the answer is "on the loop", fix it before your users find it.</p>

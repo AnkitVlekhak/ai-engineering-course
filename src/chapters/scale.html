@@ -1,0 +1,409 @@
+<p>Imagine a chat for buyers and sellers on an online market. The demo answers in two seconds. Then 30 people send a message at the same moment, on a day when one outside service is slow. Nothing crashes and no error appears. But 12 of the 30 messages go through without a spam check, because that quick check was waiting behind something slower. The market is invented, but later in this chapter you will run the failure yourself. It is a queue problem, and most problems of speed and scale are. Once you can see the queues, you can find the limit of a system before your users do.</p>
+
+<h2>The average hides the people who wait</h2>
+<p>Your dashboard says the average answer takes 1.2 seconds. Your support inbox says the app is slow. Both can be true. If 95 answers take 0.5 seconds and 5 take 14 seconds, the average is about 1.2, and nobody had a 1.2 second answer.</p>
+<p>A <b>percentile</b> tells you what a share of requests stayed under. <b>p50</b>, the median, is the typical case: half were faster. <b>p95</b> is the time that 95 of 100 requests stayed under. p99 leaves out only the slowest one in 100. Google's reliability engineers prefer percentiles for the same reason: an average can hide a slow tail, and also hide that the tail is changing (<a href="https://sre.google/sre-book/service-level-objectives/">SRE book, service level objectives</a>).</p>
+<p>The tail matters more in AI products, because one message makes several calls. A typical message passes an input check, an embedding call, a search, a model call, an output check and a save. If each step is slow only 1 time in 100, a message with these six steps in a row meets at least one slow step in 1 − 0.99<sup>6</sup>, about 6 of 100 messages. <a href="https://research.google/pubs/the-tail-at-scale/">The Tail at Scale</a> is the classic paper on this effect.</p>
+<div class="note"><p><b>Two rules for percentiles.</b> Never average them: the mean of two servers' p95 is not the p95 of both. And always count failures next to them. A server that refuses everything quickly has a wonderful p95.</p></div>
+
+<h3>Little's law counts the people inside</h3>
+<p>Speed has two sides. <b>Latency</b> is how long one request takes. <b>Throughput</b> is how many finish each second. One short formula, <b>Little's law</b>, connects them:</p>
+<pre><code class="lang-text">people inside  =  arrivals per second  x  average seconds each one stays
+
+5 messages/s x 4 s = 20 messages in progress at any moment</code></pre>
+<p>It holds for any stable system, whatever happens inside, as long as you use averages over a long enough time. "Stable" means that work leaves as fast as it arrives. You can use it on paper before you write code. Those 20 messages in progress need 20 open provider connections, not one. If each also holds a thread for the full 4 seconds, you need 20 threads.</p>
+<div class="repo"><h3>Example: check a capacity claim with one line of arithmetic</h3>
+<p>Imagine a museum with a chat guide. A colleague reports: "One process answers 8 questions a second. In the load test, 40 visitors asked nonstop, with an average of 5 seconds and no errors. So we can serve 480 visitors who each ask once a minute."</p>
+<p>Little's law checks the first part: 40 people inside, divided by 8 per second, is an average stay of 5 seconds. The numbers fit together. They also reveal something. If 80 nonstop visitors would wait about 10 seconds, twice the people means twice the wait. That is what a server looks like when it is already full.</p>
+<p>Now the promise: 480 visitors, each once in 60 seconds, is 480 / 60 = 8 questions a second. That is exactly the maximum, with nothing spare. The next section shows why you should plan for less. Also ask whether the real model was switched on in the test. A fake one that answers at once makes every number too good.</p></div>
+
+<h2>Latency explodes before the server is full</h2>
+<p>A server has four workers. A <b>worker</b> here is anything that handles one job at a time: a thread, a process, a database connection. Each job takes 1 second on average, so the server can finish 4 per second. You send 3.8 per second. That fits, so why do people wait 15 seconds?</p>
+<p>The reason is that arrivals are uneven. Sometimes six people come in one second, then nobody comes for two. Idle time cannot be saved for later, but a line can grow. The busier the workers are, the fewer gaps remain to clear the line. <b>Utilisation</b> is the share of time that workers are busy, and this small simulation shows what it does to waiting:</p>
+<pre><code class="lang-python">import heapq, random
+
+def percentile(xs, p):
+    xs = sorted(xs)
+    return xs[max(0, -(-len(xs) * p // 100) - 1)]      # nearest rank
+
+def simulate(rate, service_s, workers, n=200_000, seed=7):
+    """One line, several workers, first come first served. No limit on the line."""
+    rnd = random.Random(seed)
+    free_at = [0.0] * workers                         # when each worker is next free
+    now, total = 0.0, []
+    for _ in range(n):
+        now += rnd.expovariate(rate)                  # users do not arrive evenly
+        start = max(now, heapq.heappop(free_at))      # wait if every worker is busy
+        end = start + rnd.expovariate(1 / service_s)  # some answers take longer
+        heapq.heappush(free_at, end)
+        total.append(end - now)
+    return total
+
+print("rate  busy   p50    p95    p99")
+for rate in (2.0, 3.0, 3.5, 3.8, 3.95):
+    t = simulate(rate, service_s=1.0, workers=4)
+    times = " ".join(f"{percentile(t, p):5.1f}s" for p in (50, 95, 99))
+    print(f"{rate:4} {rate/4:5.0%} {times}")</code></pre>
+<pre><code class="lang-text">rate  busy   p50    p95    p99
+ 2.0   50%   0.8s   3.1s   4.8s
+ 3.0   75%   1.1s   4.1s   6.0s
+ 3.5   88%   1.9s   6.7s  10.3s
+ 3.8   95%   3.8s  15.5s  38.8s
+3.95   99%  12.8s  53.9s  68.5s</code></pre>
+<p>From 50% to 75% busy, p95 grows by a third. From 88% to 95%, it more than doubles. At 100% there is no stable answer at all: the line grows for as long as the traffic lasts. This shape is why teams pay for spare capacity. Where to stop depends on your traffic, so find the bend in your own load test and stay to the left of it.</p>
+<div class="lab" data-lab="scale-queue" data-title="Push a server to its limit" data-goal="Raise the traffic slowly and watch where the curve bends. Then go past 100% and compare the three policies."></div>
+<p>Three things to discover there. First, the bend comes before 100%. Second, switch off "Some answers take much longer" and the tail shrinks: predictable work is easier to serve, which is one more reason to cap output length. Third, past 100% no policy can serve everyone, but the policies differ a lot in how many people get an answer in time.</p>
+
+<h2>Test with arrivals that do not wait, then refuse early</h2>
+<p>Many load tests give false comfort. They start eight virtual users, and each waits for its answer before it sends the next message. When the server slows down, the test slows down too. This is a <b>closed</b> test. Real users do not know that your server is busy, so they keep arriving. A test that sends requests on a clock, whether or not old ones finished, is an <b>open</b> test. The documentation of k6, a load testing tool, explains <a href="https://grafana.com/docs/k6/latest/using-k6/scenarios/concepts/open-vs-closed/">both models</a>. The mistake of letting a slow server reduce the measured load is called <b>coordinated omission</b>.</p>
+<p>What should a full server do? The kind answer looks unkind: say no quickly. A <b>503</b> response after a few milliseconds lets the app show "busy, try again". A 60 second wait ends in a closed tab, and the server still does the work. Refusing work to protect the rest is called <b>load shedding</b>. Telling the sender to slow down is called <b>backpressure</b>. The gate below does both. It uses a <b>semaphore</b>, a counter of free places: <code>acquire</code> takes a place, <code>release</code> gives it back, and when none is left, the caller waits.</p>
+<pre><code class="lang-python">import asyncio
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, HTTPException
+
+class Busy(Exception):
+    pass
+
+class Gate:
+    """At most `slots` jobs run, at most `line` wait, nobody waits past `max_wait_s`."""
+    def __init__(self, slots: int, line: int, max_wait_s: float):
+        self.sem, self.line, self.max_wait_s = asyncio.Semaphore(slots), line, max_wait_s
+        self.waiting = 0
+
+    @asynccontextmanager
+    async def enter(self):
+        if self.sem.locked() and self.waiting &gt;= self.line:
+            raise Busy("line is full")
+        self.waiting += 1
+        try:
+            await asyncio.wait_for(self.sem.acquire(), self.max_wait_s)
+        except TimeoutError:
+            raise Busy("waited too long") from None
+        finally:
+            self.waiting -= 1
+        try:
+            yield
+        finally:
+            self.sem.release()
+
+def make_app(gate: Gate) -&gt; FastAPI:
+    app = FastAPI()
+
+    @app.post("/chat")
+    async def chat():
+        try:
+            async with gate.enter():
+                await asyncio.sleep(0.1)          # stands in for the model call
+                return {"answer": "ok"}
+        except Busy:
+            raise HTTPException(503, "Busy, try again", headers={"Retry-After": "2"})
+    return app</code></pre>
+<p>Four slots of 0.1 seconds give a capacity of 40 requests a second. The two kinds of test differ in one place, the moment of sending:</p>
+<pre><code class="lang-python">import asyncio, time
+
+async def one(client, out):
+    t0 = time.perf_counter()
+    r = await client.post("/chat")
+    out.append((r.status_code, time.perf_counter() - t0))
+
+async def closed(client, users, seconds):
+    """Each user waits for the answer before sending again."""
+    out, end = [], time.perf_counter() + seconds
+    async def user():
+        while time.perf_counter() &lt; end:
+            await one(client, out)
+    await asyncio.gather(*(user() for _ in range(users)))
+    return out
+
+async def open_loop(client, rate, seconds):
+    """New requests arrive on a clock, whether or not old ones finished."""
+    out, tasks, t0 = [], [], time.perf_counter()
+    for i in range(int(rate * seconds)):
+        await asyncio.sleep(max(0, t0 + i / rate - time.perf_counter()))
+        tasks.append(asyncio.create_task(one(client, out)))
+    await asyncio.gather(*tasks)
+    return out</code></pre>
+<p>Here <code>client</code> is an <code>httpx.AsyncClient</code> with <code>ASGITransport</code>, which calls the app directly, without a network. Five seconds of each (your numbers will differ a little):</p>
+<pre><code class="lang-text">closed, 8 users, no limit  answered 200  refused   0  p50 0.20s  p95 0.21s
+open, 50/s, no limit       answered 250  refused   0  p50 0.75s  p95 1.35s
+open, 50/s, line of 4      answered 201  refused  49  p50 0.19s  p95 0.20s</code></pre>
+<p>The closed test ran the server at full speed and reported a calm 0.21 seconds. The open test shows the truth: the line grows by 10 requests every second, so after ten minutes a new request would wait about 150 seconds. With the gate, a fifth of the requests are refused, and the rest wait at most one extra turn.</p>
+<p>Three details make shedding work in production. Keep the line short: Google's advice is a queue <a href="https://sre.google/sre-book/addressing-cascading-failures/">of about half the thread pool size or less</a> when traffic is steady. Never shed the health check, or the load balancer (the part that spreads requests over your servers) removes the server and its traffic lands on the others (<a href="https://builder.aws.com/content/3Eun1EEyX6p2e3VYNyRLSJzLuMV/using-load-shedding-to-avoid-overload">AWS on load shedding</a>). And give clients a retry delay with a random part, or they all come back together (see <a href="#reliability">timeouts, retries and fallbacks</a>).</p>
+
+<h2>Every pool is a line in disguise</h2>
+<p>There is rarely one queue. A <b>pool</b> is a fixed set of reusable things: threads, database connections, HTTP connections. When all are in use, the next caller waits. So each pool is a line that nobody drew on the architecture diagram.</p>
+<figure class="diagram"><svg viewBox="0 0 860 250" role="img" aria-label="A chat message passes four limited resources in a row: the event loop with one thread, the check pool with six threads, the model provider with a rate limit, and the database pool with eight connections. In front of each there is a line where requests can wait. The check pool line is the longest and is marked as the bottleneck.">
+<text x="20" y="28" class="d-small">People waiting in front of each one:</text>
+<rect class="d-box d-msg" x="84" y="50" width="16" height="16"/>
+<rect class="d-box d-msg" x="246" y="50" width="16" height="16"/><rect class="d-box d-msg" x="268" y="50" width="16" height="16"/><rect class="d-box d-msg" x="290" y="50" width="16" height="16"/><rect class="d-box d-msg" x="312" y="50" width="16" height="16"/><rect class="d-box d-msg" x="334" y="50" width="16" height="16"/><rect class="d-box d-msg" x="356" y="50" width="16" height="16"/>
+<rect class="d-box d-msg" x="520" y="50" width="16" height="16"/><rect class="d-box d-msg" x="542" y="50" width="16" height="16"/>
+<rect class="d-box d-info" x="20" y="86" width="165" height="84"/><text x="102" y="120" class="d-title d-mid">Event loop</text><text x="102" y="146" class="d-small d-mid">1 thread</text>
+<rect class="d-box d-bad" x="235" y="86" width="165" height="84"/><text x="317" y="120" class="d-title d-mid">Check pool</text><text x="317" y="146" class="d-small d-mid">6 threads</text>
+<rect class="d-box d-info" x="450" y="86" width="165" height="84"/><text x="532" y="120" class="d-title d-mid">Model provider</text><text x="532" y="146" class="d-small d-mid">RPM and TPM limit</text>
+<rect class="d-box d-info" x="665" y="86" width="175" height="84"/><text x="752" y="120" class="d-title d-mid">Database pool</text><text x="752" y="146" class="d-small d-mid">8 connections</text>
+<path class="d-line" marker-end="url(#arrow)" d="M185 128 H233"/><path class="d-line" marker-end="url(#arrow)" d="M400 128 H448"/><path class="d-line" marker-end="url(#arrow)" d="M615 128 H663"/>
+<text x="317" y="200" class="d-mid">The longest line is the bottleneck.</text>
+<text x="317" y="224" class="d-small d-mid">Making any other box bigger changes nothing.</text>
+</svg><figcaption>The path of a message, simplified. All numbers are examples.</figcaption></figure>
+
+<h3>One slow job starves the quick ones</h3>
+<p>Back to the market chat from the start. For each message, three checks go to the same six threads: spam, abuse and links. The first two are small local models that need 0.04 seconds. The link check asks an outside service whether an address is dangerous. When that service takes 1.5 seconds, link checks hold all six threads, and quick checks wait behind them until they reach their 4 second limit. This script shows it. <code>time.sleep</code> stands in for the work:</p>
+<pre><code class="lang-python">import asyncio, time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+
+LIMIT_S = 4.0
+QUICK_S = 0.04
+
+
+async def screen(pools, link_s, lost):
+    """Three checks for one message. A check that is not back in time is lost."""
+    async def check(name, seconds):
+        loop = asyncio.get_running_loop()
+        try:
+            await asyncio.wait_for(
+                loop.run_in_executor(pools[name], time.sleep, seconds), LIMIT_S)
+        except TimeoutError:
+            lost[name] += 1
+    await asyncio.gather(check("spam", QUICK_S), check("abuse", QUICK_S),
+                         check("links", link_s))
+
+
+async def crowd(title, pools, link_s, messages=30):
+    lost = Counter()
+    await asyncio.gather(*(screen(pools, link_s, lost) for _ in range(messages)))
+    print(f"{title:32} lost: spam {lost['spam']:2}  abuse {lost['abuse']:2}  links {lost['links']:2}")
+
+
+def shared(size=6):
+    return dict.fromkeys(("spam", "abuse", "links"), ThreadPoolExecutor(size))
+
+
+asyncio.run(crowd("links 0.3 s, one pool of 6", shared(), 0.3))
+asyncio.run(crowd("links 1.5 s, one pool of 6", shared(), 1.5))
+asyncio.run(crowd("links 1.5 s, a pool of 6 each", {
+    name: ThreadPoolExecutor(6) for name in ("spam", "abuse", "links")}, 1.5))</code></pre>
+<pre><code class="lang-text">links 0.3 s, one pool of 6       lost: spam  0  abuse  0  links  0
+links 1.5 s, one pool of 6       lost: spam 12  abuse 12  links 18
+links 1.5 s, a pool of 6 each    lost: spam  0  abuse  0  links 18</code></pre>
+<p>The cure for this is called a <b>bulkhead</b>, after the walls inside a ship that keep one leak from filling every room. Give slow or outside work its own pool. The lab below uses the same scheduling, and its start position gives the same 12, 12 and 18.</p>
+<div class="lab" data-lab="scale-pools" data-title="Starve a quick check" data-goal="Start with a fast link check, then make it slower. Find the point where spam checks begin to disappear, and compare the two layouts."></div>
+<p>What happens to a message whose check was lost? If it simply continues, the check <b>fails open</b>, and you must count that and alert on it. For a check that protects people, stopping the answer can be the better choice (<a href="#safety">Guardrails and safety</a>).</p>
+<p>There is a second leak in many systems. A <b>timeout around a thread stops your waiting, not the thread</b>. Python can't cancel <a href="https://docs.python.org/3/library/concurrent.futures.html">a call that is already running</a>. Suppose you stop waiting for the link check after 4 seconds, but its HTTP client may wait 10. Then an abandoned call can hold a thread for 6 more seconds, for nobody. In HTTPX that number does not even limit the whole call, only <a href="https://www.python-httpx.org/advanced/timeouts/">each wait</a>, such as connecting or waiting for data. The inner timeout should be shorter than the outer one.</p>
+
+<h3>A new connection for every call</h3>
+<p>Before the first byte of a secure HTTP request, client and server need one round trip for TCP and one more for TLS 1.3, the encryption setup. A <b>round trip</b> is the time for a message to go there and back. If your provider is 80 milliseconds away, that is 160 milliseconds of greeting. A client that keeps its connections pays this once.</p>
+<figure class="diagram"><svg viewBox="0 0 840 250" role="img" aria-label="Two timelines for three model calls with an 80 millisecond round trip. With a new client each time, every call pays 160 milliseconds of connection setup before the request. With one shared client, only the first call pays the setup and the next two start at once.">
+<text x="20" y="28" class="d-title">A new client for each call</text>
+<rect class="d-box d-bad" x="20" y="42" width="110" height="46"/><text x="75" y="70" class="d-mid">greeting</text><rect class="d-box d-ok" x="130" y="42" width="140" height="46"/><text x="200" y="70" class="d-mid">model call 1</text>
+<rect class="d-box d-bad" x="290" y="42" width="110" height="46"/><text x="345" y="70" class="d-mid">greeting</text><rect class="d-box d-ok" x="400" y="42" width="140" height="46"/><text x="470" y="70" class="d-mid">model call 2</text>
+<rect class="d-box d-bad" x="560" y="42" width="110" height="46"/><text x="615" y="70" class="d-mid">greeting</text><rect class="d-box d-ok" x="670" y="42" width="140" height="46"/><text x="740" y="70" class="d-mid">model call 3</text>
+<text x="20" y="138" class="d-title">One shared client</text>
+<rect class="d-box d-bad" x="20" y="152" width="110" height="46"/><text x="75" y="180" class="d-mid">greeting</text><rect class="d-box d-ok" x="130" y="152" width="140" height="46"/><text x="200" y="180" class="d-mid">model call 1</text>
+<rect class="d-box d-ok" x="290" y="152" width="140" height="46"/><text x="360" y="180" class="d-mid">model call 2</text>
+<rect class="d-box d-ok" x="450" y="152" width="140" height="46"/><text x="520" y="180" class="d-mid">model call 3</text>
+<text x="20" y="232" class="d-small">Greeting: TCP plus TLS, two round trips. Bar widths are not to scale.</text>
+</svg><figcaption>Reuse removes the greeting from every call except the first. It does not make the model faster.</figcaption></figure>
+<p>We counted this against a small local server. With a new <code>httpx.AsyncClient</code> for each call, 30 calls opened 30 connections. With one shared client, 30 calls opened 1. Building a client also costs CPU on the event loop, about 4 milliseconds on our laptop, because it loads the certificate list each time. HTTPX recommends a client instance for <a href="https://www.python-httpx.org/advanced/clients/">anything beyond scripts and prototypes</a>. The companion app follows this: <code>OpenAICompatible</code> in <code>project/app/providers.py</code> creates one client and uses it for every request.</p>
+<p>A pool that is too large also hurts. A database with 8 cores can't run 200 queries at once. It switches between them, and all become slower. Start small, let callers wait briefly, and measure. The <a href="https://github.com/brettwooldridge/HikariCP/wiki/About-Pool-Sizing">HikariCP guide</a> suggests a starting point near twice the number of database cores.</p>
+
+<h2>More processes mean more copies of your state</h2>
+<p>One Python process is full, so you start four with <code>uvicorn --workers 4</code>. A <b>process</b> has its own memory and its own event loop, so four can use four CPU cores. Now a user is logged in on one request and logged out on the next. The session was a Python dict, and the second request reached a different process.</p>
+<p>A server is <b>stateless</b> when any copy can handle any request, because everything that must be remembered lives outside, in a database or a shared cache. Then you can add, remove and restart copies freely.</p>
+<figure class="diagram"><svg viewBox="0 0 840 356" role="img" aria-label="A load balancer sends requests to three processes. Each process has its own circuit breaker, its own small cache and its own connection pool. In the example the breaker is open in process A and closed in B and C. All three processes share one Postgres database, which holds sessions, rate limits and user data.">
+<rect class="d-box d-msg" x="310" y="14" width="220" height="44"/><text x="420" y="42" class="d-title d-mid">Load balancer</text>
+<path class="d-line" marker-end="url(#arrow)" d="M360 58 L142 96"/><path class="d-line" marker-end="url(#arrow)" d="M420 58 V96"/><path class="d-line" marker-end="url(#arrow)" d="M480 58 L698 96"/>
+<rect class="d-box" x="20" y="98" width="240" height="138"/><text x="140" y="124" class="d-title d-mid">Process A</text>
+<rect class="d-box d-bad" x="36" y="136" width="208" height="30"/><text x="140" y="156" class="d-small d-mid">breaker: open</text>
+<rect class="d-box" x="36" y="172" width="208" height="26"/><text x="140" y="190" class="d-small d-mid">own cache, own metrics</text><text x="140" y="222" class="d-small d-mid">up to 8 connections</text>
+<rect class="d-box" x="300" y="98" width="240" height="138"/><text x="420" y="124" class="d-title d-mid">Process B</text>
+<rect class="d-box d-ok" x="316" y="136" width="208" height="30"/><text x="420" y="156" class="d-small d-mid">breaker: closed</text>
+<rect class="d-box" x="316" y="172" width="208" height="26"/><text x="420" y="190" class="d-small d-mid">own cache, own metrics</text><text x="420" y="222" class="d-small d-mid">up to 8 connections</text>
+<rect class="d-box" x="580" y="98" width="240" height="138"/><text x="700" y="124" class="d-title d-mid">Process C</text>
+<rect class="d-box d-ok" x="596" y="136" width="208" height="30"/><text x="700" y="156" class="d-small d-mid">breaker: closed</text>
+<rect class="d-box" x="596" y="172" width="208" height="26"/><text x="700" y="190" class="d-small d-mid">own cache, own metrics</text><text x="700" y="222" class="d-small d-mid">up to 8 connections</text>
+<path class="d-line" marker-end="url(#arrow)" d="M140 236 L262 284"/><path class="d-line" marker-end="url(#arrow)" d="M420 236 V284"/><path class="d-line" marker-end="url(#arrow)" d="M700 236 L578 284"/>
+<rect class="d-box d-info" x="190" y="286" width="460" height="58"/><text x="420" y="311" class="d-title d-mid">Postgres: one shared truth</text><text x="420" y="333" class="d-small d-mid">sessions, rate limits, user data</text>
+</svg><figcaption>What is inside a process box exists three times and can disagree. What is in the shared box exists once.</figcaption></figure>
+<p>Not all state must be shared. Ask what happens if the copies disagree:</p>
+<table><thead><tr><th>State</th><th>If each process has its own</th><th>Decision</th></tr></thead><tbody>
+<tr><td>Sessions, user data</td><td>Users are logged out or see old data</td><td>Must be shared</td></tr>
+<tr><td>Rate limits</td><td>Four processes allow four times the limit</td><td>Share, if the limit protects money or logins</td></tr>
+<tr><td>Cache of pure results</td><td>More misses, same answers</td><td>A local copy is fine, with an expiry time</td></tr>
+<tr><td>Circuit breaker</td><td>Each process learns about an outage alone</td><td>Usually fine locally, if you know the numbers</td></tr>
+<tr><td>Metrics</td><td>A monitoring tool that reads the numbers reaches one process at random</td><td>Collect from every process</td></tr></tbody></table>
+<p>Put numbers on it. A breaker that opens after 4 failures, in 4 processes with evenly spread traffic, lets 16 calls reach the dead provider before all four have opened. That is acceptable. A local cache that keeps deleted users for five minutes may not be.</p>
+<p>Before you add processes, count two things. <b>Memory:</b> every process loads its own copy of any local model, so a 500 MB model in 4 processes takes about 2 GB. <b>Connections:</b> if each process can open 8, then 4 machines with 4 processes can ask for 128, while Postgres allows <a href="https://www.postgresql.org/docs/current/runtime-config-connection.html">typically 100</a> by default.</p>
+
+<h3>Move long work out of the request</h3>
+<p>A user uploads a PDF that takes 40 seconds to read. Don't make the request wait. Save a job, answer <b>202 Accepted</b> with a job id, and let a separate worker do it. FastAPI's <code>BackgroundTasks</code> runs small work after the response, in the same process, so a crash loses it. The <a href="https://fastapi.tiangolo.com/tutorial/background-tasks/">FastAPI guide</a> points to a real queue for heavy work. If you already run Postgres, one table is enough to begin:</p>
+<pre><code class="lang-sql">-- Each worker runs this in a loop. Two workers never claim the same row at once.
+UPDATE jobs SET status = 'running', attempts = attempts + 1,
+                run_after = now() + interval '5 minutes'
+WHERE id = (SELECT id FROM jobs
+            WHERE status IN ('waiting', 'running') AND run_after &lt;= now()
+            ORDER BY run_after LIMIT 1
+            FOR UPDATE SKIP LOCKED)
+RETURNING id;</code></pre>
+<p><code>SKIP LOCKED</code> steps over rows that another worker is claiming. If a worker dies, its job becomes available again after 5 minutes. So does a job that is simply slow, so choose a time well above your longest job. A job can therefore run twice: make the work safe to repeat. In a small local test of this query, with three workers and invented files, 20 uploads of 15 different files became 15 jobs, and each was done once. Production code also needs a limit on attempts, so that one broken file does not loop forever.</p>
+
+<h2>A missing index makes every reader pay</h2>
+<p>A query takes 1 millisecond in development with 50 rows. A year later it takes 90, and it holds a connection the whole time. Little's law again: at 100 queries a second, that is 9 connections busy instead of 0.1. An <b>index</b> is a sorted copy of some columns that lets the database jump to the right rows. Without one, it reads the table from start to end.</p>
+<p>Don't guess which happened. <code>EXPLAIN ANALYZE</code> runs the query and shows the plan. This test table has 900,000 invented orders. The query asks for one customer's five newest paid orders (PostgreSQL 16, parallel workers off, output shortened):</p>
+<pre><code class="lang-sql">EXPLAIN (ANALYZE, BUFFERS)
+SELECT data, created_at FROM orders
+WHERE customer_id = '...' AND status = 'paid'
+ORDER BY created_at DESC LIMIT 5;</code></pre>
+<pre><code class="lang-text">-- Without an index
+Limit  (actual time=88.700..88.701 rows=5 loops=1)
+  -&gt;  Sort  (Sort Key: created_at DESC)
+        -&gt;  Seq Scan on orders  (actual rows=10 loops=1)
+              Rows Removed by Filter: 899990
+              Buffers: shared hit=15471 read=25439
+Execution Time: 88.709 ms
+
+-- With an index on (customer_id, status, created_at DESC)
+Limit  (actual time=0.015..0.025 rows=5 loops=1)
+  -&gt;  Index Scan using orders_customer_status_idx
+        Buffers: shared read=8
+Execution Time: 0.030 ms</code></pre>
+<p>Read a plan from the inside out and look for three signs. <b>Seq Scan</b> on a large table means that it read everything. <b>Rows Removed by Filter</b> is wasted work: here 899,990 rows, to find 10. <b>Buffers</b> counts 8 kB pages touched: about 40,900 against 8. Buffers are the most honest number, because time changes with load and pages mostly do not.</p>
+<p>Column order decides what an index can do. Put the columns you compare with <code>=</code> first, then the one you sort by. Then the rows are already in order and the sort step disappears. The Postgres manual gives the exact rules for <a href="https://www.postgresql.org/docs/current/indexes-multicolumn.html">filtering</a> and for <a href="https://www.postgresql.org/docs/current/indexes-ordering.html">sorting</a>.</p>
+<p>Make it a habit: when you add a query, read its plan in the same change, and keep the index in the same migration as the feature that needs it.</p>
+<div class="warn"><p><b>Two traps.</b> <code>EXPLAIN ANALYZE</code> really runs the statement, so wrap an <code>UPDATE</code> or <code>DELETE</code> in <code>BEGIN</code> and <code>ROLLBACK</code>. And a plain <code>CREATE INDEX</code> blocks writes to the table while it builds. On a live table use <a href="https://www.postgresql.org/docs/current/sql-createindex.html"><code>CREATE INDEX CONCURRENTLY</code></a>. Every index also makes writes a little slower, so don't add one "just in case".</p></div>
+
+<h2>Your provider has a queue too, and it counts tokens</h2>
+<p>Your server is healthy, your database is quick, and users get errors: HTTP 429, too many requests. Providers limit you by <b>RPM</b>, requests per minute, and by <b>TPM</b>, tokens per minute. Some, such as Anthropic, count input and output tokens against two separate limits. Whichever you reach first stops you. For AI apps it is often tokens.</p>
+<p>Suppose your limits are 5,000 requests and 1,000,000 tokens (input and output together) per minute, and one call uses 3,000 tokens in and 250 out. The request limit allows 83 calls a second. The token limit allows 1,000,000 / 3,250, which is 307 a minute, or about 5 a second. Now count calls, not messages. If a message makes three calls of that size, you can serve fewer than 2 messages a second.</p>
+<p>Anthropic says that it uses a <b>token bucket</b> (<a href="https://platform.claude.com/docs/en/api/rate-limits">rate limits</a>, checked December 2026). The name predates language models, and the "tokens" in it are only permits. Build the same thing on your side, and you can wait on purpose instead of being refused.</p>
+<figure class="diagram"><svg viewBox="0 0 820 300" role="img" aria-label="A token bucket. Permits drip into the bucket at a steady rate up to a maximum level. A request takes as many permits as it needs. If the bucket holds enough, the request goes to the provider. If not, it waits until enough have dripped in, or is refused.">
+<text x="410" y="26" class="d-title d-mid">Refill: a steady 1,000 permits each second</text>
+<path class="d-line ok" marker-end="url(#arrow)" d="M410 38 V74"/>
+<path class="d-line" d="M310 80 V240 H510 V80"/>
+<rect class="d-box d-ok" x="314" y="150" width="192" height="87"/>
+<path class="d-line d-dash" d="M302 92 H518"/><text x="530" y="97" class="d-small">full at 6,000: extra drips are lost</text>
+<text x="410" y="188" class="d-title d-mid">3,500 left</text><text x="410" y="212" class="d-small d-mid">permits you can use now</text>
+<rect class="d-box d-msg" x="20" y="150" width="190" height="66"/><text x="115" y="178" class="d-title d-mid">Request</text><text x="115" y="202" class="d-small d-mid">needs 2,500 permits</text>
+<path class="d-line" marker-end="url(#arrow)" d="M210 183 H308"/>
+<rect class="d-box d-ok" x="610" y="132" width="190" height="50"/><text x="705" y="163" class="d-mid">enough: send now</text>
+<rect class="d-box d-bad" x="610" y="206" width="190" height="50"/><text x="705" y="237" class="d-mid">too few: wait or refuse</text>
+<path class="d-line ok" marker-end="url(#arrow)" d="M510 172 L608 158"/><path class="d-line bad" marker-end="url(#arrow)" d="M510 214 L608 230"/>
+<text x="410" y="280" class="d-small d-mid">The level allows a short burst. The drip sets the long-term rate.</text>
+</svg><figcaption>Bucket size and refill rate are two separate settings: how big a burst may be, and how much you may use over time.</figcaption></figure>
+<pre><code class="lang-python">class TokenBucket:
+    """Holds up to `burst` tokens and refills at `per_minute` / 60 each second."""
+    def __init__(self, per_minute: float, burst: float, now: float = 0.0):
+        self.rate, self.burst = per_minute / 60, burst
+        self.level, self.at = burst, now
+
+    def wait_for(self, amount: float, now: float) -&gt; float:
+        """0.0 and take the tokens, or the seconds until there is enough."""
+        if amount &gt; self.burst:
+            raise ValueError("this request can never fit: make it smaller")
+        self.level = min(self.burst, self.level + (now - self.at) * self.rate)
+        self.at = now
+        if self.level &gt;= amount:
+            self.level -= amount
+            return 0.0
+        return (amount - self.level) / self.rate
+
+tpm = TokenBucket(per_minute=60_000, burst=6_000)     # an invented small limit
+for t in (0.0, 0.1, 0.2, 0.3, 1.5):
+    wait = tpm.wait_for(2_500, now=t)
+    action = "send" if wait == 0 else f"hold {wait:.2f}s"
+    print(f"t={t:3}s  {action}  level={tpm.level:.0f}")</code></pre>
+<pre><code class="lang-text">t=0.0s  send  level=3500
+t=0.1s  send  level=1100
+t=0.2s  hold 1.30s  level=1200
+t=0.3s  hold 1.20s  level=1300
+t=1.5s  send  level=0</code></pre>
+<p>Keep one bucket for requests and one for tokens. If you run many processes, keep the levels in a shared store or give each process a share. Some provider details change your design (all checked December 2026):</p>
+<ul>
+<li>A minute limit may be enforced in smaller steps. Anthropic says 60 RPM might mean 1 request per second.</li>
+<li>For most Anthropic limits, input tokens read from the prompt cache do not count. At OpenAI, <a href="https://developers.openai.com/api/docs/guides/prompt-caching">cached tokens still count</a> toward TPM. The same optimisation raises your ceiling at one provider only.</li>
+<li>OpenAI warns that an output limit set too high <a href="https://developers.openai.com/api/docs/guides/rate-limits">can cause rate limit errors</a>, and that failed requests can count too. Anthropic says a high <code>max_tokens</code> does not affect its rate limits. Blind retries make a 429 worse.</li>
+<li>Both limit how fast traffic may grow, so a sudden jump can fail below your normal limit. Raise bulk jobs slowly.</li>
+</ul>
+<p>Background work should use what is left over. Send evaluations and nightly summaries through a batch API, which has separate limits and, at Anthropic, <a href="https://platform.claude.com/docs/en/about-claude/pricing">half the price</a>. Then a report job can't take the capacity that a waiting person needs.</p>
+
+<h2>The cheapest call is the one you do not make</h2>
+<p>The first monthly bill is ten times what you planned, and the reflex is to look for a cheaper model. Start with a different question: which calls were not needed? Work down this list, from the safest saving to the riskiest.</p>
+<ol>
+<li><b>Skip the model.</b> Rules, fixed text and database lookups cost almost nothing. The companion app works this way for urgent and medical messages: <code>project/app/pipeline.py</code> sends fixed text and never calls a model.</li>
+<li><b>Reuse exact results.</b> Store the result of the same input, with an expiry time. The key must hold everything that can change the answer: user, language, prompt version, model.</li>
+<li><b>Reuse the prompt prefix.</b> The provider keeps its work on the unchanged start of your prompt. The answer is still made fresh, so quality is not at risk. Put fixed text first (see <a href="#context">prompts and context</a>).</li>
+<li><b>Send and ask for less.</b> Shorter context, a sensible output limit.</li>
+<li><b>Route by difficulty.</b> Send easy requests to a small model and hard ones to a strong one.</li>
+<li><b>Reuse similar answers.</b> A semantic cache. Last, because it can be wrong.</li>
+</ol>
+<p>Here is one day of traffic, with invented volumes and real prices:</p>
+<pre><code class="lang-python"># US dollars per million tokens, Claude Sonnet 5.6, checked December 2026
+IN, OUT, READ, WRITE = 2.00, 10.00, 0.10, 2.50
+
+def answer_cost(prefix, fresh, out, hit_rate):
+    cached = prefix * (hit_rate * READ + (1 - hit_rate) * WRITE)
+    return (cached + fresh * IN + out * OUT) / 1e6
+
+n = 10_000                                             # answers a day (invented)
+plain  = n * (3_000 * IN + 250 * OUT) / 1e6
+cached = n * answer_cost(2_400, 600, 250, hit_rate=0.9)
+rules  = 0.6 * cached                                  # rules alone answer 40%
+print(f"plain ${plain:.2f}  cached ${cached:.2f}  cached and 40% by rules ${rules:.2f}")
+print(f"output share after caching: {n * 250 * OUT / 1e6 / cached:.0%}")</code></pre>
+<pre><code class="lang-text">plain $85.00  cached $45.16  cached and 40% by rules $27.10
+output share after caching: 55%</code></pre>
+<p>After caching, more than half the money is output, although output is only 250 of 3,250 tokens. So the next saving is shorter answers, not a shorter prompt. Do this sum with your own numbers first.</p>
+
+<h3>A cache can serve the wrong person or the wrong answer</h3>
+<p>Watch for three failures. A <b>key that is too small</b> leaves out the user, and one person sees another's private answer. A <b>stale entry</b> survives a prompt fix or a price change. A <b>stampede</b> happens when a popular entry expires and 100 requests all recompute it: let one compute while the others wait for it.</p>
+<p>A <b>semantic cache</b> returns a stored answer when a new question is <em>similar</em>. Questions about a hook that holds 5 kg and one that holds 50 kg are very similar. The <a href="#embeddings">embeddings chapter</a> shows this exact mistake. Attackers can use it too: <a href="https://arxiv.org/abs/2601.23088">a 2026 paper</a> built prompts with a different meaning that hit another entry, and reports an 86% hit rate for hijacking responses in its tests. Where a wrong answer can hurt somebody, leave it off.</p>
+
+<h3>Route with evidence, and put a ceiling on the bill</h3>
+<p>A <b>cascade</b> asks a cheap model first and moves up only when a check fails. A <b>router</b> decides before the first call. Published results look strong: <a href="https://arxiv.org/abs/2305.05176">FrugalGPT</a> matched the best single model of its time at up to 98% lower cost on its benchmarks, and <a href="https://arxiv.org/abs/2406.18665">RouteLLM</a> more than halved cost in some cases. Your saving depends on your traffic, so prove it with <a href="#evals">your own evals</a>. Never let a router decide whether an urgent message is "easy". Also remember that a cascade makes the hard cases slower, because they pay for both calls.</p>
+<p>Then set limits that hold while you sleep. Record cost per answer with the feature name. Limit usage per user. Set a monthly spend limit at the provider and an alert well below it. A retry loop with a bug spends as fast as a thousand happy users.</p>
+
+<h2>Common mistakes, and when to leave it simple</h2>
+<ul>
+<li><b>Making a pool bigger without finding the bottleneck.</b> More web processes in front of a full database only move the line, and add connections.</li>
+<li><b>No limit on the line.</b> Python's thread pool accepts endless work, and the connection pool of psycopg (a Postgres library) lets <a href="https://www.psycopg.org/psycopg3/docs/api/pool.html">any number of callers wait</a>, each for up to 30 seconds, unless you set <code>max_waiting</code>. The line grows and nobody is told.</li>
+<li><b>Load testing with an instant fake model.</b> The companion app's <code>FakeProvider</code> waits only 0.02 seconds before each word. Real calls take seconds, so threads and connections stay busy far longer. Before a load test, raise its <code>delay_s</code> to a realistic value.</li>
+<li><b>Testing only the happy speed.</b> The shared check pool passes at 0.3 seconds and fails at 1.5. Slow down one dependency at a time and test again.</li>
+<li><b>Reading only p95.</b> Put refused, failed and <em>degraded</em> counts beside it. When safety checks are skipped under load, nothing crashes. The messages are just less well checked.</li>
+</ul>
+<h3>When you would not use this</h3>
+<p>With 50 users a day, you do not need Redis, a message broker, a router or ten replicas. Every part you add can fail and must be watched. What pays off from the first day is cheap: a timeout on every wait, a limit on every line, one shared HTTP client, indexes for your real queries, and a load test before launch. Add the rest when a measurement asks for it.</p>
+
+<div class="try"><h3>Try it: find the first limit on paper</h3>
+<p>You expect 3 messages a second at peak (invented numbers). Each message makes 2 model calls. Each call uses 2,000 tokens in total and lasts 2.5 seconds. Your limits are 1,000 RPM and 600,000 TPM, and your HTTP pool allows 20 connections. What breaks first, and what would you change?</p>
+<details><summary>Show one solution</summary>
+<p>Calls: 3 × 2 = 6 per second, or 360 per minute. RPM is fine at 36%. Tokens: 360 × 2,000 = 720,000 per minute, which is 120% of the limit, so TPM breaks first. Connections: 6 × 2.5 = 15 in use on average, 75% of the pool, which is already in the bend of the curve.</p>
+<p>Remove tokens first: drop the second call where rules are enough, or trim the context. Halving the second call's use brings you to 540,000, still 90% and too close. Ask for a higher limit as well, set the pool to about 40, and refuse early when the bucket is empty.</p></details></div>
+<div class="try"><h3>Try it: size the bulkhead</h3>
+<p>Separate pools saved the quick checks in the script, but 18 link checks are still lost. Work out on paper how many threads the link pool needs to finish all 30 within 4 seconds. Then try 12 threads, and your own number.</p>
+<details><summary>Show one solution</summary>
+<p>In 4 seconds, one thread can finish 2 link checks of 1.5 seconds. So 30 checks need 15 threads. With 12 threads you get 24 done and 6 lost:</p>
+<pre><code class="lang-python">pools = {"spam": ThreadPoolExecutor(6), "abuse": ThreadPoolExecutor(6),
+         "links": ThreadPoolExecutor(12)}
+asyncio.run(crowd("links 1.5 s, 12 for links", pools, 1.5))</code></pre>
+<pre><code class="lang-text">links 1.5 s, 12 for links        lost: spam  0  abuse  0  links  6</code></pre>
+<p>More threads are cheap here, because they only wait for the network. But if the service slows to 4 seconds or more, no pool size saves the link check. So also decide what a message without it may do, for example show the address as plain text that nobody can click. In a test, assert that no spam check is lost for all 30 messages.</p></details></div>
+<div class="try"><h3>Try it: share one HTTP client</h3>
+<p>A function builds a new client for every call: <code>async with httpx.AsyncClient(timeout=t) as c: return await c.post(url, json=body)</code>. Rewrite it with one client for the whole process. Each caller must keep its own timeout. What else has to change when the client lives that long?</p>
+<details><summary>Show one solution</summary>
+<pre><code class="lang-python">import httpx
+
+shared: httpx.AsyncClient | None = None
+
+
+def get_client() -&gt; httpx.AsyncClient:
+    global shared
+    if shared is None or shared.is_closed:
+        shared = httpx.AsyncClient(
+            limits=httpx.Limits(max_connections=60, max_keepalive_connections=30))
+    return shared
+
+
+async def post(url: str, body: dict, timeout_s: float) -&gt; httpx.Response:
+    # no "async with" here: that would close the shared client
+    return await get_client().post(url, json=body, timeout=timeout_s)</code></pre>
+<p>The timeout moves from the client to each request. Close the client when the app shuts down. In tests that create a new event loop each time, create a new client too, because a connection belongs to the loop that opened it. A full pool now raises <code>PoolTimeout</code>. That is your own limit, so don't count it against the provider's breaker.</p></details></div>

@@ -1,0 +1,256 @@
+{
+ "promise": "A model call is one step out of nine. Build the other eight in about 800 lines you can run without an API key, then break each part on purpose and see whether your tests and evals notice.",
+ "minutes": 75,
+ "prereqs": [
+  "streaming",
+  "rag",
+  "evals",
+  "safety",
+  "reliability"
+ ],
+ "outcomes": [
+  "Run a complete small AI app, with tests, evals and a web page, using no API key",
+  "Order a request so that crisis, medicine and off-topic messages get fixed text and never reach a model",
+  "Build a search step that can return nothing, and choose its score floors with an eval set",
+  "Set deadlines that leave time for a backup provider, and stream only sentences that passed a check",
+  "Write one log line per request that helps you operate the app and contains no message text",
+  "Test your own tests by breaking parts on purpose, and keep known failures visible in the scorecard"
+ ],
+ "quiz": [
+  {
+   "q": "Your assistant answers from 500 help notes. A user asks about something no note covers, and the app replies with a confident answer built from a loosely related note. What do you fix first?",
+   "options": [
+    "Tell the model in the system prompt to refuse when the notes do not fit",
+    "Add a minimum score to search so it can return nothing, with a fixed reply for that case",
+    "Raise top-k so the model sees more notes and can pick a better one",
+    "Lower the temperature so the model stays closer to the note text"
+   ],
+   "answer": 1,
+   "why": "Search returned its best match even though the best match was poor, so the fix belongs in search: a floor, an empty result and a fixed reply. A prompt instruction helps but is a hope, not a guarantee, and it still pays for a model call. More notes or a lower temperature do not create a note that does not exist."
+  },
+  {
+   "q": "The first provider has a 10 second timeout and the whole reply also has a 10 second budget. A backup provider is configured. Tests with a failing first provider pass. What happens when the first provider hangs in production?",
+   "options": [
+    "The backup answers after 10 seconds, so the user waits about 11 seconds in total",
+    "The backup is called in parallel as soon as the first provider is slow",
+    "The backup never gets time to answer, so users get the fallback text after 10 seconds",
+    "The request fails with a timeout error that the user sees"
+   ],
+   "answer": 2,
+   "why": "A hung provider uses the whole budget, so nothing is left for the backup. A provider that fails fast leaves the budget intact, which is why the tests passed. The first deadline must be shorter than the total budget, and you must test with a provider that hangs."
+  },
+  {
+   "q": "You switch off the output check in your code to see what happens. All tests stay green. What is the most useful conclusion?",
+   "options": [
+    "The tests do not exercise that check, so add or fix a test before trusting it",
+    "The check is redundant, because other layers already cover the same risk",
+    "The tests are fine, because output checks are for evals to cover",
+    "The change was too small for a unit test to detect, so try a larger one"
+   ],
+   "answer": 0,
+   "why": "A deliberate break that leaves every test green means no test depends on that code. In this chapter the cause was a fake that always put the risky sentence last. Calling the check redundant is the tempting reading, and it is how unprotected safety code gets deleted later."
+  },
+  {
+   "q": "Your eval set has three crisis messages that the app handles wrongly, and you cannot fix them this month. What should the eval set do with them?",
+   "options": [
+    "Delete them until the fix is ready, so the scorecard reflects the current release",
+    "Keep them in the gated set, and accept a red build until they are fixed",
+    "Change their expected result to what the app does today, so they pass",
+    "Keep them in a slice that is reported on every run but does not block a release"
+   ],
+   "answer": 3,
+   "why": "A reported, ungated slice keeps the failures visible without making every build red, which teams learn to ignore. Deleting or rewriting the cases hides the problem. A permanently red build is honest but stops the gate from catching new regressions."
+  },
+  {
+   "q": "A sentence check blocks the second sentence of a streamed answer. The first sentence is already on screen. What should the server do next?",
+   "options": [
+    "Skip the blocked sentence and keep streaming the rest of the answer",
+    "Stop streaming, and send a final event that replaces the screen with a safe answer",
+    "Ask the backup provider for a new answer and stream it after the first sentence",
+    "Close the connection so the client shows its generic error message"
+   ],
+   "answer": 1,
+   "why": "Once one sentence fails, the whole answer is in doubt, so nothing more from it should appear, and the final event gives the page one complete, checked text. Skipping a sentence leaves a confusing answer. Retrying with another model after unsafe output is gambling. Closing the connection throws away a path that could still give the user something useful."
+  },
+  {
+   "q": "A colleague adds the user's message to the request log to make debugging easier. The app is a wellness assistant. What is the best response?",
+   "options": [
+    "Accept it, as long as the log files are stored on an encrypted disk",
+    "Accept it for now, and remove it before the product has many users",
+    "Keep the log to ids, routes, timings and lengths, and add a test that fails if text appears",
+    "Replace the message with its first 50 characters, which is enough to debug"
+   ],
+   "answer": 2,
+   "why": "Logs are copied, shipped and kept in places with weaker access rules than your database, so private text does not belong there, and a test keeps it out after this conversation is forgotten. Encryption at rest does not limit who can read the log. The first 50 characters of 'I want to die' are the whole message."
+  },
+  {
+   "q": "Your evals run in CI with a fake provider and pass. You then connect a real model for production. What do the passing evals tell you about the real model's answers?",
+   "options": [
+    "Nothing about its wording or safety: rerun the same set against the real model",
+    "That routing and retrieval work, and therefore the answers will be safe",
+    "That the real model will pass too, because the prompt is the same",
+    "That only latency can differ, since the pipeline code did not change"
+   ],
+   "answer": 0,
+   "why": "With a fake, evals prove the fixed routes, retrieval and stream contract. They cannot show how a real model words an answer, whether it invents a number or how often it is slow. Correct routing is necessary but does not make generated text safe."
+  },
+  {
+   "q": "Your provider's stream ends without the end marker, after delivering two sentences. What should your provider code report?",
+   "options": [
+    "Success, because two complete sentences are a usable answer",
+    "Success, with a log warning so that someone can look at it later",
+    "Nothing special, because the status was 200 and no error was raised",
+    "A failure, so that the pipeline can decide what the user should see"
+   ],
+   "answer": 3,
+   "why": "Without the end marker you cannot tell a finished answer from one cut by a dropped connection, and the missing part may be the sentence that says to contact a professional. Reporting a failure lets the pipeline apply one rule. A log warning on a success path is rarely read."
+  }
+ ],
+ "cards": [
+  {
+   "term": "Fake provider",
+   "def": "A stand-in for a model that returns predictable text with no key and no network. It lets tests, evals and CI run anywhere, and it can fail on purpose."
+  },
+  {
+   "term": "Fixed route",
+   "def": "A kind of message that is answered with text a person wrote and reviewed, without calling a model. Used for the highest-risk cases."
+  },
+  {
+   "term": "Score floor",
+   "def": "A minimum search score. A note below it does not count as a match, so search can honestly return nothing."
+  },
+  {
+   "term": "Reciprocal Rank Fusion",
+   "def": "A way to join two rankings: each list gives an item 1 / (60 + rank) points and the points add up. It needs no shared score scale."
+  },
+  {
+   "term": "First-piece deadline",
+   "def": "The longest you wait for a provider to start answering. It must be shorter than the total budget, or the backup never gets a turn."
+  },
+  {
+   "term": "Time budget",
+   "def": "The total time one reply may take across all providers and retries. Every wait inside the request is cut to what is left of it."
+  },
+  {
+   "term": "Rules answer",
+   "def": "A plain answer built without a model, here a note quoted word for word. It is what the user gets when the model path fails."
+  },
+  {
+   "term": "Sentence gate",
+   "def": "Holding streamed text until a sentence is complete and has passed a check. After one blocked sentence, nothing more from that answer is shown."
+  },
+  {
+   "term": "End marker",
+   "def": "A last event that says the stream is complete. Without it, a cut answer and a finished answer look the same."
+  },
+  {
+   "term": "Structured log line",
+   "def": "One machine-readable record per request, such as JSON with route, provider, failures and time. It should hold no message text."
+  },
+  {
+   "term": "Known gap",
+   "def": "An eval case that fails today and is kept in the set on purpose. It is reported on every run but does not block a release."
+  },
+  {
+   "term": "Mutation check",
+   "def": "Breaking the code on purpose to see whether the tests notice. A break that leaves everything green shows a hole in the tests."
+  },
+  {
+   "term": "Gated case",
+   "def": "An eval case that must pass for a release to go ahead. One failure makes the eval run exit with an error."
+  }
+ ],
+ "links": [
+  {
+   "title": "FastAPI: Server-Sent Events",
+   "url": "https://fastapi.tiangolo.com/tutorial/server-sent-events/",
+   "type": "docs",
+   "level": "beginner",
+   "why": "The built-in way to stream events since FastAPI 0.135.0, with automatic keep-alive pings and no-buffering headers. Read it after milestone 6, when you know what it does for you."
+  },
+  {
+   "title": "FastAPI: Testing",
+   "url": "https://fastapi.tiangolo.com/tutorial/testing/",
+   "type": "docs",
+   "level": "beginner",
+   "why": "How TestClient calls your app without starting a server. Read it before you add tests of your own to the project."
+  },
+  {
+   "title": "OpenAI API reference: Chat",
+   "url": "https://developers.openai.com/api/reference/resources/chat",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "The stream format the real provider parses: chunk objects, finish_reason values and the [DONE] line. Keep it open while reading app/providers.py."
+  },
+  {
+   "title": "Python docs: coroutines and tasks (timeouts)",
+   "url": "https://docs.python.org/3/library/asyncio-task.html",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "Exactly what asyncio.wait_for and asyncio.timeout do when time runs out, and why Python 3.11 changed the exception. Read it with milestone 4."
+  },
+  {
+   "title": "Python docs: contextlib.aclosing",
+   "url": "https://docs.python.org/3/library/contextlib.html",
+   "type": "docs",
+   "level": "advanced",
+   "why": "Why an async generator that is left early needs an explicit close. This is the line that stops a provider stream when a user leaves."
+  },
+  {
+   "title": "Reciprocal Rank Fusion outperforms Condorcet and individual rank learning methods (Cormack, Clarke, Büttcher, 2009)",
+   "url": "https://cormack.uwaterloo.ca/cormacksigir09-rrf.pdf",
+   "type": "paper",
+   "level": "intermediate",
+   "why": "The two-page paper behind the join in search(). It gives the formula and reports that k = 60 was near the best value and not critical."
+  },
+  {
+   "title": "Your AI Product Needs Evals (Hamel Husain)",
+   "url": "https://hamel.dev/blog/posts/evals/",
+   "type": "article",
+   "level": "intermediate",
+   "why": "A practitioner's three levels of evaluation, starting with cheap assertions that run on every change. Read it when you extend evals/cases.jsonl."
+  },
+  {
+   "title": "mutmut: a Python mutation tester",
+   "url": "https://mutmut.readthedocs.io/en/latest/",
+   "type": "tool",
+   "level": "advanced",
+   "why": "Automates the deliberate breaks from milestone 5. Try it once the hand-made list feels too short."
+  },
+  {
+   "title": "GitHub Docs: Building and testing Python",
+   "url": "https://docs.github.com/en/actions/tutorials/build-and-test-code/python",
+   "type": "docs",
+   "level": "beginner",
+   "why": "The official guide to a Python workflow, with dependency caching and pytest. Use it when your first run of ci.yml is not green."
+  },
+  {
+   "title": "Docker Docs: Building best practices",
+   "url": "https://docs.docker.com/build/building/best-practices/",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "The reasons behind the Dockerfile: build cache order, .dockerignore and a non-root user."
+  },
+  {
+   "title": "httpx2 on PyPI",
+   "url": "https://pypi.org/project/httpx2/",
+   "type": "tool",
+   "level": "beginner",
+   "why": "The HTTP client the project uses. The page explains how it continues HTTPX and that the import name is httpx2."
+  },
+  {
+   "title": "Full Stack LLM Bootcamp (free recordings, 2023)",
+   "url": "https://fullstackdeeplearning.com/llm-bootcamp/",
+   "type": "course",
+   "level": "intermediate",
+   "why": "Free lectures that include a full project walkthrough and a talk on LLMOps. The tools have moved on since 2023, as the page says, but the way of thinking about a whole app has not."
+  },
+  {
+   "title": "Tele-MANAS launch announcement (Press Information Bureau, India)",
+   "url": "https://www.pib.gov.in/PressReleasePage.aspx?PRID=1866498",
+   "type": "docs",
+   "level": "beginner",
+   "why": "The official source for the 14416 helpline in the crisis text. Check numbers like this yourself before you ship them."
+  }
+ ]
+}

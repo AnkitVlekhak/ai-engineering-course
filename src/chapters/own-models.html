@@ -1,0 +1,598 @@
+<p>The product works, but the answers feel wrong. Somebody in the meeting says: "We need to train our own model on our data." It sounds serious, and it feels like progress. Three weeks and one large GPU bill later, the model speaks in your brand's voice and still quotes last year's prices.</p>
+<p>Training was the wrong tool for that problem. This chapter helps you see the difference early. You will train a real classifier in seconds, watch a broken test give a perfect score, and calculate what a rented GPU must earn before it saves you money.</p>
+
+<h2>Ask what is missing before you train anything</h2>
+<p>Read 50 bad answers from your own product and write down what each one lacked. Most fall into one of four groups, and each group has a different fix.</p>
+<figure class="diagram"><svg viewBox="0 0 880 330" role="img" aria-label="Start by reading 50 bad answers and asking what is missing. Four arrows lead to four fixes. Clear instructions lead to a better prompt. Facts lead to search, also called RAG. A quick label leads to a small classifier. A steady habit that a good prompt cannot hold leads to fine-tuning, which is slowest to change.">
+<rect class="d-box d-msg" x="250" y="14" width="380" height="58"/><text class="d-mid d-title" x="440" y="38">Read 50 bad answers</text><text class="d-mid d-small" x="440" y="59">What was missing?</text>
+<path class="d-line" d="M440 72V96M113 96H767"/>
+<path class="d-line" marker-end="url(#arrow)" d="M113 96V124"/><path class="d-line" marker-end="url(#arrow)" d="M331 96V124"/><path class="d-line" marker-end="url(#arrow)" d="M549 96V124"/><path class="d-line" marker-end="url(#arrow)" d="M767 96V124"/>
+<text class="d-mid" x="113" y="146">Clear instructions</text><text class="d-mid" x="331" y="146">Facts</text><text class="d-mid" x="549" y="146">A quick label</text><text class="d-mid" x="767" y="146">A steady habit</text>
+<path class="d-line" marker-end="url(#arrow)" d="M113 156V184"/><path class="d-line" marker-end="url(#arrow)" d="M331 156V184"/><path class="d-line" marker-end="url(#arrow)" d="M549 156V184"/><path class="d-line" marker-end="url(#arrow)" d="M767 156V184"/>
+<rect class="d-box d-ok" x="14" y="186" width="198" height="84"/><text class="d-mid d-title" x="113" y="214">Better prompt</text><text class="d-mid d-small" x="113" y="236">rules and examples</text><text class="d-mid d-small" x="113" y="255">change it in minutes</text>
+<rect class="d-box d-ok" x="232" y="186" width="198" height="84"/><text class="d-mid d-title" x="331" y="214">Search (RAG)</text><text class="d-mid d-small" x="331" y="236">put the page in context</text><text class="d-mid d-small" x="331" y="255">change it in minutes</text>
+<rect class="d-box d-info" x="450" y="186" width="198" height="84"/><text class="d-mid d-title" x="549" y="214">Small classifier</text><text class="d-mid d-small" x="549" y="236">yes or no, no text</text><text class="d-mid d-small" x="549" y="255">retrain in seconds</text>
+<rect class="d-box d-bad" x="668" y="186" width="198" height="84"/><text class="d-mid d-title" x="767" y="214">Fine-tuning</text><text class="d-mid d-small" x="767" y="236">style, format, narrow skill</text><text class="d-mid d-small" x="767" y="255">retrain, test, release</text>
+<path class="d-line" marker-end="url(#arrow)" d="M20 298H858"/><text class="d-small" x="20" y="320">cheap to change</text><text class="d-small" x="860" y="320" text-anchor="end">expensive to change</text>
+</svg><figcaption>Follow the arrow that matches most of your failures. If two fixes could work, try the one further left first.</figcaption></figure>
+<p><b>Fine-tuning</b> means continuing the training of an existing model on your own examples, so that its weights change. Weights are the numbers a model learned. This is good at changing <b>behaviour</b>: a fixed output format, a tone, a rare query language, one narrow task done well.</p>
+<p>It is a poor way to add <b>facts</b>. In one study that compared the two, search gave consistently better results than fine-tuning on the documents, and the authors conclude that models struggle to learn new facts this way (<a href="https://arxiv.org/abs/2312.05934">Fine-Tuning or Retrieval?</a>). There is also a practical reason. When a price changes, you can edit a document in a minute. You cannot open the weights and edit a price. A fine-tuned model cannot show its source either, and you cannot easily delete one person's data from it.</p>
+<table><thead><tr><th>You see this</th><th>Try first</th><th>Why</th></tr></thead><tbody>
+<tr><td>It ignores one of your rules</td><td><a href="#context">Prompt</a>, with two examples</td><td>The model can probably do it already</td></tr>
+<tr><td>It invents or repeats old facts</td><td><a href="#rag">RAG</a></td><td>The fact was never in front of it</td></tr>
+<tr><td>You need yes or no for every message, fast</td><td>A small classifier</td><td>Writing text to produce one bit is slow and costly</td></tr>
+<tr><td>Your prompt has 40 examples and still slips on format</td><td>Fine-tuning</td><td>Habits belong in weights</td></tr>
+<tr><td>A big model does it well but costs too much</td><td>Distillation, later in this chapter</td><td>A small model can copy one narrow skill</td></tr></tbody></table>
+<p>You need an eval set before any of this (<a href="#evals">Evals</a>). Without one, you cannot tell whether training helped.</p>
+<div class="warn"><p><b>A hosted fine-tuning service can close.</b> OpenAI shut down its self-serve fine-tuning API on 15 December 2026. Existing tuned models keep working only until their base models are retired (<a href="https://developers.openai.com/api/docs/deprecations">deprecations page</a>, checked December 2026). Keep your training data and your eval set in a form that works with any provider. They are the lasting asset. The tuned model is a product of them that you can make again.</p></div>
+
+<h2>The model you need may have 385 numbers</h2>
+<p>A bike shop wants to send refund requests to a person at once. A large language model can do this, but the task is one question with two answers. A <b>classifier</b> is a model that picks a label. You can build one from two parts.</p>
+<ol class="flow"><li><b>Message</b><span>"I want my money back"</span></li><li><b>Encoder</b><span>downloaded, frozen, gives 384 numbers</span></li><li><b>Logistic regression</b><span>your part: 384 weights and one bias</span></li><li><b>Score</b><span>between 0 and 1</span></li><li><b>Cut-off</b><span>your decision, not the model's</span></li></ol>
+<p>The encoder turns text into a list of numbers where similar meanings lie close together (<a href="#embeddings">Embeddings and vector search</a>). <b>Logistic regression</b> multiplies each number by a learned weight, adds them up, and squeezes the sum into a score from 0 to 1. The <b>bias</b> is one more learned number, added to the sum. <b>Frozen</b> means that training never changes it. Only this last small step is trained, so 160 examples can be enough to start.</p>
+<p>You also need to split your data three ways, before you do anything else:</p>
+<ul><li><b>Training rows</b> teach the weights.</li><li><b>Validation rows</b> help you choose: which settings, which cut-off. You may look at them often.</li><li><b>Test rows</b> tell you what to expect after launch. You open them once, at the end.</li></ul>
+<p>With only 120 rows for the first two jobs, a fixed validation set would be tiny. The script uses <b>cross-validation</b> instead: cut the rows into five parts, train on four, score the fifth, and repeat. Every row gets a score from a model that never saw it.</p>
+<details><summary>Data: messages.txt (160 invented messages, 1 means refund request)</summary><pre><code class="lang-text">1|The helmet arrived cracked and I want my money back
+1|Please refund the bell, it stopped ringing after two days
+1|I was charged twice for one inner tube, send back the extra payment
+1|Cancel the order and return the payment to my card
+1|These gloves are two sizes too small, I would like a refund
+1|I sent the saddle back last week, when do I get my money
+1|The lights never came, so I expect the full amount back
+1|How do I get reimbursed for a pump that does not work
+1|I no longer want the basket, please give me the money instead
+1|You took 40 dollars for shipping that should have been free, pay it back
+1|The lock broke on day one and a replacement is no use to me, refund it
+1|Wrong pedals again, I am done, just return what I paid
+1|Can you credit my card for the returned jersey
+1|I want to undo this purchase and get paid back
+1|The bike was cheaper the next day, can I have the difference back
+1|My deposit for the rental should be given back by now
+1|Refund please, order 5512
+1|The bottle leaks and I do not want another one, only my money
+1|I paid for a tune up that never happened, please reverse the charge
+1|Two weeks and still no parcel, I want to be paid back today
+1|The tyre you sent is used, not new, I want a full refund
+1|Money back guarantee, how do I claim it for the mirror
+1|I returned the shoes on Monday and my bank shows nothing yet
+1|Take the child seat back and refund the card I used
+1|The rain jacket is not waterproof, I would like what I paid returned
+1|You cancelled my booking, so please send the fee back
+1|I was billed for insurance I never chose, please repay it
+1|The colour is nothing like the photo, I want out and my cash back
+1|Part of my order was missing, refund that part please
+1|I changed my mind about the workshop, can I get the ticket price back
+1|The gift card was charged twice, please put the balance back
+1|Stop the subscription and refund this month
+1|The kit has the wrong spokes, I would rather have the money than a swap
+1|Your site took payment but shows no order, give it back please
+1|The frame has a dent, I refuse it and want repayment
+1|I want compensation for the broken stand, the price I paid is enough
+1|The course was cancelled, where is my refund
+1|Please return the 15 dollars you overcharged me
+1|This phone holder is useless, money back please
+1|I sent back three items but only one was refunded
+0|What time do you open on Saturday
+0|Do you repair electric bikes
+0|How long does a full service take
+0|Which tyre fits a 28 inch wheel
+0|Can I book a test ride for tomorrow
+0|My chain keeps slipping, what should I check first
+0|Where is my parcel, the tracking page is empty
+0|Do you ship to islands
+0|I need a smaller size, can you swap the gloves
+0|The bell broke, please send me a new one
+0|What is your refund policy before I buy
+0|How many days do I have to return something
+0|I do not want a refund, just the missing screws
+0|Can I pay with cash in the shop
+0|Is the blue helmet back in stock
+0|Please change the delivery address on order 5512
+0|Can I collect my order after six
+0|How do I adjust the saddle height
+0|Which lock is hardest to cut
+0|Do you sell second hand bikes
+0|My brakes squeal when it rains
+0|Is there a discount for students
+0|Can you send me the invoice for order 3301
+0|The app logs me out every time
+0|I forgot my password
+0|How do I change my email address
+0|What pressure should I use for gravel tyres
+0|Do you have a job opening for a mechanic
+0|Can I bring my dog into the shop
+0|Is the group ride on Sunday still happening
+0|What does a tune up cost
+0|Do you take old bikes as part payment
+0|My gears skip on the smallest cog
+0|How do I fit the child seat you sent
+0|Which oil is best for winter
+0|Can you hold a bike for me until Friday
+0|I love the new saddle, thank you
+0|Great service last week, the mechanic was very kind
+0|Do the lights charge by USB
+0|How long does the battery last
+0|Is assembly included with a new bike
+0|Can I add a basket to my order
+0|My order says delivered but I have nothing, can you look for it
+0|The pump came without a hose, please send the hose
+0|Do you offer free shipping over 50 dollars
+0|Can I use two discount codes together
+0|What is the weight limit of the rack
+0|Is this frame aluminium or steel
+0|Do you rent bikes by the day
+0|How do I cancel my newsletter
+0|Can someone call me about a repair
+0|How much is the deposit for a rental
+0|When will the red jersey be available
+0|Can I return the rental bike to another shop
+0|The left pedal fell off, how do I put it back on
+0|Do you accept gift cards online
+0|My card was declined, can I try another one
+0|Is it safe to ride with a worn tyre
+0|How often should I replace the chain
+0|Can you recommend a bike for a tall person
+0|What is the difference between disc and rim brakes
+0|Do you have parking near the shop
+0|I would like to give feedback about your website
+0|Is the workshop on wheel building beginner friendly
+0|Can I move my booking to next week
+0|Do kids need their own ticket for the group ride
+0|My tracking number does not work
+0|What size inner tube do I need
+0|How do I store a bike in winter
+0|Are your helmets certified
+0|Can you engrave a name on the frame
+0|The zip on my bag is stuck, any tips
+0|Do you deliver on weekends
+0|Can I get my old bike painted
+0|Is the shop open on public holidays
+0|How do I reset the bike computer
+0|What tools do I need to change a tyre
+0|My front light flickers on rough roads
+0|Can I swap the pedals for flat ones before you ship
+0|Do you have a loyalty programme
+0|Where can I see my past orders
+0|The assembly guide is missing a page
+0|Is there a guarantee on repairs
+0|Can I order by phone
+0|Which bag fits a folding bike
+0|I need the serial number of my bike for the police
+0|Do you service bikes bought somewhere else
+0|How do I stop my handlebar from turning
+0|Is the grey paint matt or glossy
+0|Can you ship the parts in two parcels
+0|When does the winter sale start
+0|Please tell me the total price with tax
+0|My wheel is bent after a pothole, can it be fixed
+0|How do I bleed hydraulic brakes
+0|Can my friend pick up the bike for me
+0|What is the lead time for a custom frame
+0|Do you stock parts for older models
+0|Is the bike lane outside your shop closed
+0|Can I pay in three instalments
+0|The mudguard rubs on the wheel
+0|How loud is the bell
+0|Which gloves are warmest
+0|Can you check if my payment went through
+0|Do you give a receipt for repairs
+0|I ordered yesterday, can I still add a bottle
+0|What is the range of the electric model
+0|Is the saddle good for long rides
+0|Can I give the basket back to you for a different colour
+0|Does the lock come with two keys
+0|How do I remove a stuck seat post
+0|I want to pay the rest of my deposit today
+0|Is there a size chart for shoes
+0|The battery will not charge below zero, is that normal
+0|Can I watch the mechanic work
+0|Do you have maps of local trails
+0|My order is late, what is the new date
+0|Which spokes fit my wheel
+0|Can you send a photo of the green one
+0|How do I tighten the headset
+0|Do you sell gift boxes for small parts</code></pre></details>
+<pre><code class="lang-bash"># no API key needed; the encoder is downloaded once
+pip install sentence-transformers scikit-learn</code></pre>
+<pre><code class="lang-python"># train.py
+import numpy as np
+from sentence_transformers import SentenceTransformer
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import cross_val_predict, train_test_split
+
+lines = open("messages.txt", encoding="utf-8").read().splitlines()
+rows = [line.split("|", 1) for line in lines]
+y = np.array([int(label) for label, _ in rows])
+texts = [text for _, text in rows]
+
+# The encoder is frozen: we never change it. It gives 384 numbers per text.
+encoder = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2",
+                              revision="1110a243fdf4706b3f48f1d95db1a4f5529b4d41")
+X = encoder.encode(texts, normalize_embeddings=True)
+
+# 1. Lock the test rows away before anything else happens.
+X_dev, X_test, y_dev, y_test = train_test_split(
+    X, y, test_size=0.25, stratify=y, random_state=0)
+
+# 2. Every development row gets a score from a model that did not train on it.
+clf = LogisticRegression(C=10, class_weight="balanced")
+p_dev = cross_val_predict(clf, X_dev, y_dev, cv=5, method="predict_proba")[:, 1]
+
+def report(name, y, p, cut):
+    hit = p &gt;= cut
+    tp, fp, fn = (hit &amp; (y == 1)).sum(), (hit &amp; (y == 0)).sum(), (~hit &amp; (y == 1)).sum()
+    print(f"{name:12} cut {cut:.2f}  found {tp}/{tp + fn}  "
+          f"false alarms {fp}/{(y == 0).sum()}")
+    return fp * 1 + fn * 5        # a missed refund costs 5 times a false alarm
+
+# 3. Choose the cut-off on development scores, using what mistakes cost.
+cost = {cut: report("dev", y_dev, p_dev, cut) for cut in (0.2, 0.3, 0.4, 0.5, 0.6, 0.7)}
+best = min(cost, key=cost.get)
+
+# 4. Fit on all development rows, then open the test set once.
+clf.fit(X_dev, y_dev)
+report("TEST", y_test, clf.predict_proba(X_test)[:, 1], best)
+print("always 'not a refund' has accuracy", round((y_test == 0).mean(), 2),
+      "| weights learned:", clf.coef_.size + 1)
+for t in ("I would like my cash returned", "what is the return policy?",
+          "mera paisa wapas karo"):
+    vector = encoder.encode([t], normalize_embeddings=True)
+    print(round(clf.predict_proba(vector)[0, 1], 2), t)</code></pre>
+<pre><code class="lang-text">dev          cut 0.20  found 30/30  false alarms 23/90
+dev          cut 0.30  found 30/30  false alarms 14/90
+dev          cut 0.40  found 30/30  false alarms 11/90
+dev          cut 0.50  found 28/30  false alarms 3/90
+dev          cut 0.60  found 27/30  false alarms 1/90
+dev          cut 0.70  found 24/30  false alarms 1/90
+TEST         cut 0.40  found 9/10  false alarms 2/30
+always 'not a refund' has accuracy 0.75 | weights learned: 385
+0.95 I would like my cash returned
+0.59 what is the return policy?
+0.03 mera paisa wapas karo</code></pre>
+<p>This is real output. One message took 8 to 22 ms on a laptop in two runs, with no fee per call. Now read it with doubt.</p>
+<ul><li>9 of 10 is a small test. The true rate could be anywhere from about 60% to 98% (<a href="#evals">how to calculate that range</a>).</li><li>"What is the return policy?" scores 0.59. The topic is close, but the request is different. Add more messages like this to the training rows.</li><li>The last message means "give my money back" in Hinglish. It scores 0.03. This encoder and this data are English, and the model does not say "I don't know". It gives a confident wrong answer. Test every language your users write.</li></ul>
+
+<h2>A few copied rows can make a useless model look perfect</h2>
+<p>Your data grows. Support agents forward the same email twice. You ask a language model to write five versions of every message. Then you shuffle the file and take 25% for the test. The score jumps to 100%.</p>
+<p>The test now contains near-copies of the training rows. The model can answer by remembering. This is <b>data leakage</b>: information reaches the model in training that it will not have in real use. To see how bad it gets, here is the same classifier on five light copies of each message. Then the labels are replaced by random ones, so there is truly nothing to learn.</p>
+<pre><code class="lang-python"># leak.py
+import warnings; warnings.filterwarnings("ignore")
+import numpy as np
+from sentence_transformers import SentenceTransformer
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import GroupShuffleSplit, ShuffleSplit
+
+lines = open("messages.txt", encoding="utf-8").read().splitlines()
+rows = [line.split("|", 1) for line in lines]
+y0 = np.array([int(a) for a, _ in rows])
+# Five light copies of each message.
+edits = ["{}", "Hi, {}", "{} please", "Hello team. {}", "{} Thanks!"]
+texts = [e.format(t) for _, t in rows for e in edits]
+group = np.repeat(np.arange(len(rows)), len(edits))     # which original it came from
+encoder = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
+X = encoder.encode(texts, normalize_embeddings=True)
+
+def score(y, splitter):
+    out = []
+    for train, test in splitter.split(X, y, group):
+        clf = LogisticRegression(C=100, class_weight="balanced", max_iter=5000)
+        hit = clf.fit(X[train], y[train]).predict(X[test])
+        found, left_alone = hit[y[test] == 1].mean(), 1 - hit[y[test] == 0].mean()
+        out.append((found + left_alone) / 2)            # balanced accuracy
+    return round(float(np.mean(out)), 2)
+
+random_labels = np.random.default_rng(0).permutation(y0)
+for name, y in (("real labels", y0), ("random labels", random_labels)):
+    y = np.repeat(y, len(edits))
+    by_row = score(y, ShuffleSplit(20, test_size=0.25, random_state=0))
+    by_original = score(y, GroupShuffleSplit(20, test_size=0.25, random_state=0))
+    print(f"{name:14} split by row {by_row}   split by original {by_original}")</code></pre>
+<pre><code class="lang-text">real labels    split by row 1.0   split by original 0.9
+random labels  split by row 1.0   split by original 0.53</code></pre>
+<p>Look at the second line. On random answers, the careless split reports a perfect model. The careful split reports 53%, which is guessing. <b>Balanced accuracy</b> is the average of "share of refunds found" and "share of others left alone", so guessing gives about 50%.</p>
+<div class="lab" data-lab="own-models-leakage" data-title="Make a useless model look perfect" data-goal="Start with copies and a shuffled split. Then make the answers random. Which way of splitting still tells you the truth?"></div>
+<p>The rule is simple: <b>split first, then copy, clean and tune.</b> If rows belong together, keep the whole family on one side. Families can be copies of one message, messages from one person, or paragraphs from one document. For anything that changes with time, train on the past and test on the future. The scikit-learn guide shows that even choosing features before the split can turn pure noise into 76% accuracy (<a href="https://scikit-learn.org/stable/common_pitfalls.html">common pitfalls</a>).</p>
+<p>The random label trick is worth keeping. Shuffle the labels of the <b>original</b> messages, run your full pipeline, copying included, and expect a balanced accuracy near 50%. If the score is high, something leaks. The order matters. When I shuffled the labels after the copies were made, twins got different answers, the score fell to about 50%, and the leak was hidden. So the trick cannot find copies that were already in your file. For those, look at the closest training row for some test rows, as the lab does.</p>
+<div class="repo"><h3>Example: a validation set the model had already studied</h3>
+<p>Imagine a public library that trains a spam filter for its chat in rounds. All numbers here are invented. In round 1, 2,000 messages are shuffled: 1,600 teach the model and 400 are for validation. A month later there are 500 new messages. Round 2 <b>continues from the weights of round 1</b>, puts all 2,500 messages together, and shuffles a new 20% into validation.</p>
+<p>That gives 500 validation messages. On average, 20% of each group lands there: 320 of the 1,600 messages that taught round 1, 80 of the 400 others, and 100 of the 500 new ones. So 320 of 500, or 64%, are messages that the starting weights have already studied. The report still calls this set "held out", and the score is wonderful.</p>
+<p>There is a simple alarm for this. Score the validation set <b>before</b> round 2 begins. If the old weights are already almost perfect on it, ask why.</p></div>
+<figure class="diagram"><svg viewBox="0 0 860 290" role="img" aria-label="Round 1 split: 1,600 training rows and 400 validation rows. Round 2 starts from the round 1 weights and makes a new split. Its 500 validation rows are made of 320 rows that round 1 trained on, 80 older rows that round 1 did not train on, and 100 new rows. A red arrow runs from the round 1 training rows to the 320 rows.">
+<text class="d-title" x="14" y="28">Round 1: first shuffle</text>
+<rect class="d-box d-info" x="14" y="42" width="658" height="56"/><text class="d-mid" x="343" y="76">1,600 rows teach the model</text>
+<rect class="d-box" x="682" y="42" width="164" height="56"/><text class="d-mid" x="764" y="76">400 validation rows</text>
+<path class="d-line bad" marker-end="url(#arrow)" d="M240 98V186"/><text x="256" y="136">Same weights continue. New shuffle.</text><text class="d-small" x="256" y="156">Rows cross from training to validation.</text>
+<text class="d-title" x="14" y="172">Round 2: validation set</text>
+<rect class="d-box d-bad" x="14" y="190" width="520" height="56"/><text class="d-mid" x="274" y="224">320 rows: already studied in round 1</text>
+<rect class="d-box" x="544" y="190" width="130" height="56"/><text class="d-mid" x="609" y="214">80 old</text><text class="d-mid d-small" x="609" y="233">not studied</text>
+<rect class="d-box d-ok" x="684" y="190" width="162" height="56"/><text class="d-mid" x="765" y="224">100 new rows</text>
+<text class="d-small" x="14" y="274">Fix: give each row a permanent side once, and keep that side in every later round.</text>
+</svg><figcaption>Nobody copied a row by mistake. The leak came from drawing a new split while keeping the old weights.</figcaption></figure>
+<div class="try"><h3>Try it: a split that never moves</h3><p>Write a function that puts a row in train, validation or test and always gives the same answer for the same message, even when you add 1,000 rows next month. Copies that differ only in capital letters or punctuation should land together.</p><details><summary>Show one solution</summary>
+<pre><code class="lang-python">import hashlib, re
+
+def side(text):
+    key = " ".join(re.findall(r"\w+", text.lower()))
+    bucket = int(hashlib.sha256(key.encode()).hexdigest(), 16) % 100
+    return "test" if bucket &lt; 20 else "validation" if bucket &lt; 35 else "train"
+
+for t in ("Refund please, order 5512", "refund please  order 5512!",
+          "Do you ship to islands"):
+    print(side(t), "|", t)
+sides = [side(f"message {i}") for i in range(1000)]
+print({s: sides.count(s) for s in ("train", "validation", "test")})</code></pre>
+<pre><code class="lang-text">train | Refund please, order 5512
+train | refund please  order 5512!
+test | Do you ship to islands
+{'train': 667, 'validation': 161, 'test': 172}</code></pre>
+<p>The side depends only on the text, not on the order or the size of the file. Reworded copies still get different hashes, so store a group id with each generated version and hash that id instead.</p></details></div>
+
+<h2>The score is not the decision</h2>
+<p>The refund model gives 0.45. What happens now? The library's default is to say yes at 0.5, and scikit-learn's own guide says this is often not ideal (<a href="https://scikit-learn.org/stable/modules/classification_threshold.html">threshold tuning</a>). The right cut-off depends on what each mistake costs.</p>
+<p>In <code>train.py</code>, a missed refund counts as 5 and a false alarm as 1. At 0.5 the cost is 3 + 2 × 5 = 13. At 0.4 it is 11, so 0.4 wins. If you change the 5 to a 1, a higher cut-off wins, with the same model. The weights are statistics. The cut-off is a business or safety choice, so ask the person who owns the consequences.</p>
+<h3>Accuracy lies when one class is rare</h3>
+<p>Always answering "not a refund" gives 75% accuracy here and finds nothing. That is <b>class imbalance</b>: one label is much more common. Three habits help. Report found cases and false alarms separately. Use <code>stratify</code> so that each split has the same mix. Use <code>class_weight="balanced"</code> so that rare rows count more in training.</p>
+<p>Real traffic is usually more unbalanced than your file. At cut-off 0.5, 28 of 31 alarms were real: 90%. Suppose that in real life only 2% of messages ask for a refund. Of 1,000 messages, 20 are real and the model finds about 19. It also raises about 33 false alarms among the other 980. Now only 36% of alarms are real. The model did not change. The world did.</p>
+<h3>Does 0.8 mean 80%?</h3>
+<p>A model is <b>calibrated</b> when its scores match reality: of all messages with a score near 0.8, about 80% are refunds. Check it by grouping the scores. Add this to <code>train.py</code>:</p>
+<pre><code class="lang-python">for lo, hi in ((0, 0.1), (0.1, 0.3), (0.3, 0.6), (0.6, 1.01)):
+    group = (p_dev &gt;= lo) &amp; (p_dev &lt; hi)
+    print(f"{lo:.1f} to {min(hi, 1):.1f}: {group.sum():3} rows, "
+          f"model said {p_dev[group].mean():.0%} on average, "
+          f"really refunds {y_dev[group].mean():.0%}")
+print(f"all rows: said {p_dev.mean():.0%}, really {y_dev.mean():.0%}")</code></pre>
+<pre><code class="lang-text">0.0 to 0.1:  52 rows, model said 4% on average, really refunds 0%
+0.1 to 0.3:  24 rows, model said 18% on average, really refunds 0%
+0.3 to 0.6:  16 rows, model said 45% on average, really refunds 19%
+0.6 to 1.0:  28 rows, model said 82% on average, really refunds 96%
+all rows: said 31%, really 25%</code></pre>
+<p>The order is good, but the numbers are not probabilities. In the middle, 0.45 means about one in five. Part of the reason is <code>class_weight="balanced"</code>, which pushes scores up on purpose. If you only compare with a cut-off, this does no harm. If you show "82% sure" to a person, or multiply the score by money, fix it first. <code>CalibratedClassifierCV</code> does this. Use its <code>sigmoid</code> method for small data, because <code>isotonic</code> needs more than about 1,000 rows (<a href="https://scikit-learn.org/stable/modules/calibration.html">calibration guide</a>).</p>
+<p>Cut-offs belong to one exact model. Suppose you retrain the refund model and forget to ship its new cut-off file. If the code then quietly uses the old number, everything loads and nothing is right. Make a missing cut-off an error at start, never a default. And look at what a cut-off refuses in real traffic, because the best number on validation rows can still turn away honest customers.</p>
+
+<h2>LoRA teaches a big model with a small file</h2>
+<p>Suppose you did everything above, and you still need a language model that writes in one strict format. Changing all 8 billion weights is heavy. In a plain setup, training stores four numbers for each weight: the weight, its gradient (which way to change it), and two running averages that the optimiser (the code that makes the change) uses. With 4 bytes for each number that is 16 bytes per weight, or about 131 GB for Qwen3 8B, before any data goes in.</p>
+<p><b>LoRA</b> (low-rank adaptation) leaves the original weights frozen. Next to a big table of weights W it trains two thin ones, A and B. Multiplied together, they form a correction with the same shape as W. The number of columns in the thin table B (and of rows in A) is the <b>rank</b>. The trained thin tables, saved as a file, are called an <b>adapter</b>.</p>
+<figure class="diagram"><svg viewBox="0 0 860 270" role="img" aria-label="The output of a LoRA layer is the frozen table W, 512 by 512 with 262,144 numbers, plus the product of a tall thin table B, 512 by 8, and a wide flat table A, 8 by 512. Only B and A are trained, 8,192 numbers in total, which is 3.1 percent.">
+<rect class="d-box" x="30" y="40" width="170" height="170"/><text class="d-mid d-title" x="115" y="112">W (frozen)</text><text class="d-mid d-small" x="115" y="134">512 × 512</text><text class="d-mid d-small" x="115" y="153">262,144 numbers</text>
+<text class="d-mid d-title" x="232" y="131">+</text>
+<rect class="d-box d-msg" x="268" y="40" width="30" height="170"/><text class="d-mid d-title" x="283" y="131">B</text><text class="d-mid d-small" x="283" y="232">512 × 8</text>
+<text class="d-mid d-title" x="326" y="131">×</text>
+<rect class="d-box d-msg" x="354" y="110" width="170" height="30"/><text class="d-mid d-title" x="439" y="131">A</text><text class="d-mid d-small" x="439" y="162">8 × 512</text>
+<path class="d-line" marker-end="url(#arrow)" d="M540 125H604"/>
+<rect class="d-box d-ok" x="608" y="72" width="238" height="106"/><text class="d-mid d-title" x="727" y="102">New behaviour</text><text class="d-mid d-small" x="727" y="126">8,192 trained numbers (3.1%)</text><text class="d-mid d-small" x="727" y="147">saved as a separate small file</text>
+<text class="d-small" x="268" y="258">Yellow parts are trained. B starts at zero, so nothing changes on step one.</text>
+</svg><figcaption>The big table is shared. Ten customers can have ten small files on one base model.</figcaption></figure>
+<pre><code class="lang-python"># lora.py: the whole idea on one layer
+import torch
+from torch import nn
+
+class LoRALinear(nn.Module):
+    def __init__(self, base: nn.Linear, r=8, alpha=16):
+        super().__init__()
+        self.base = base.requires_grad_(False)       # the big table is frozen
+        self.A = nn.Parameter(torch.randn(r, base.in_features) * 0.01)
+        self.B = nn.Parameter(torch.zeros(base.out_features, r))  # zeros: no change yet
+        self.scale = alpha / r                       # alpha sets how strong the change is
+
+    def forward(self, x):
+        return self.base(x) + (x @ self.A.T @ self.B.T) * self.scale
+
+    def merged(self) -&gt; nn.Linear:       # bake the change in: no extra cost later
+        out = nn.Linear(self.base.in_features, self.base.out_features, bias=False)
+        out.weight.data = self.base.weight + self.B @ self.A * self.scale
+        return out
+
+torch.manual_seed(0)
+layer = LoRALinear(nn.Linear(512, 512, bias=False), r=8)
+x = torch.randn(256, 512)
+print("same as the original at the start:", torch.equal(layer(x), layer.base(x)))
+
+# A small change that we want to teach. The loss measures how wrong we still are.
+target = layer.base(x) + x @ torch.randn(512, 4) @ torch.randn(4, 512) / 100
+opt = torch.optim.Adam([layer.A, layer.B], lr=0.01)
+for step in range(151):
+    loss = ((layer(x) - target) ** 2).mean()
+    opt.zero_grad(); loss.backward(); opt.step()
+    if step % 50 == 0:
+        print("step", step, "loss", round(loss.item(), 5))
+
+frozen = layer.base.weight.numel(); trained = layer.A.numel() + layer.B.numel()
+print(f"frozen {frozen:,}  trained {trained:,}  ({trained / frozen:.1%})")
+same = torch.allclose(layer(x), layer.merged()(x), atol=1e-4)
+print("merged layer gives the same output:", same)</code></pre>
+<pre><code class="lang-text">same as the original at the start: True
+step 0 loss 0.23063
+step 50 loss 0.00049
+step 100 loss 0.0
+step 150 loss 0.0
+frozen 262,144  trained 8,192  (3.1%)
+merged layer gives the same output: True</code></pre>
+<p>This toy target was built to be a small change, so LoRA learns it completely. Real tasks are a bet that the change you need is small too. The <a href="https://arxiv.org/abs/2106.09685">LoRA paper</a> found this works well in many cases. For Qwen3 8B, rank 16 on all main layers trains about 44 million numbers, 0.5% of the model.</p>
+<p><b>QLoRA</b> goes further: it stores the frozen base in 4 bits per weight and trains only the small tables in higher precision. The authors tuned a 65-billion-weight model on a single 48 GB GPU (<a href="https://arxiv.org/abs/2305.14314">paper</a>). An adapter fits only the exact base model it was trained on. Record that base, and its version, with the file.</p>
+<pre><code class="lang-python"># qlora.py: pip install trl peft bitsandbytes datasets
+# For real training, use an NVIDIA GPU. Tested here only as a start-up check:
+# 10 invented rows on a Mac, TRL 1.20, PEFT 0.22.
+import torch
+from datasets import load_dataset
+from peft import LoraConfig
+from transformers import BitsAndBytesConfig
+from trl import SFTConfig, SFTTrainer
+
+data = load_dataset("json", data_files={"train": "train.jsonl", "val": "val.jsonl"})
+# one line: {"prompt": [{"role": "user", "content": "..."}],
+#            "completion": [{"role": "assistant", "content": "..."}]}
+
+SFTTrainer(
+    model="Qwen/Qwen3-0.6B",             # start small, prove the pipeline, then go bigger
+    args=SFTConfig(output_dir="out", num_train_epochs=2,
+                   learning_rate=1e-4, eval_strategy="epoch"),
+    train_dataset=data["train"], eval_dataset=data["val"],
+    quantization_config=BitsAndBytesConfig(
+        load_in_4bit=True, bnb_4bit_quant_type="nf4",
+        bnb_4bit_compute_dtype=torch.bfloat16),
+    peft_config=LoraConfig(r=16, lora_alpha=16, target_modules="all-linear"),
+).train()</code></pre>
+<p>In that check, the base loaded in 4 bits, two training steps ran, and the saved adapter was a 20 MB file. Two steps prove that the code starts. They do not prove that the model learned anything useful. See the <a href="https://huggingface.co/docs/trl/main/en/sft_trainer">TRL guide</a> and the <a href="https://huggingface.co/docs/peft/main/en/developer_guides/quantization">PEFT guide</a> for current options.</p>
+<h3>The data is the work</h3>
+<ul><li><b>Quality beats volume.</b> One well-known study tuned a large model on only 1,000 carefully chosen examples (<a href="https://arxiv.org/abs/2305.11206">LIMA</a>). One hundred wrong examples teach a wrong habit.</li><li><b>Train on what the model will see.</b> Use the same system prompt, the same context layout and the same messy spelling as production.</li><li><b>Include the hard cases:</b> missing information, "I don't know", refusals, and safe messages that contain scary words.</li><li><b>Remove private data first.</b> A model can repeat its training text, and you cannot delete one person from the weights (<a href="#privacy">Privacy and security</a>).</li></ul>
+<h3>Distillation: a large teacher, a small student</h3>
+<p><b>Distillation</b> means training a small model on the outputs of a large one. The student can copy one narrow skill, not the teacher's full ability, and it copies the teacher's mistakes too. The <a href="https://arxiv.org/abs/1503.02531">original paper</a> uses the teacher's full scores. With an API you usually have only its text or labels, and that also works. Have people check a sample.</p>
+<p>Read the provider's terms before you start. OpenAI forbids using output to build competing models, with an exception for classifiers that you do not distribute (<a href="https://openai.com/policies/services-agreement/">section 3.3 and definitions</a>). Anthropic's terms forbid training competing AI models (<a href="https://www.anthropic.com/legal/commercial-terms">section D.4</a>). Both were checked in December 2026.</p>
+<p>The same care applies when a language model <b>writes</b> your training messages. You ask for 200 angry complaints and label all 200 "angry". But nobody checked that the text really is angry, so let a person read a sample of each group. Ask also for harmless messages that contain alarming words, such as "this hill is killing me" for the bike shop. They teach meaning instead of keywords. And before you train, remove generated messages that are close to a test message in meaning, not only those with exactly the same text.</p>
+
+<h2>Whether it fits is multiplication</h2>
+<p>You rent a GPU with 24 GB. The model loads, and your first question gets an answer. On launch day, the sixth person at the same time has to wait. Two things share the memory: the weights, and the <b>KV cache</b>, the notes a model keeps about every token of every running request (<a href="#llms">How language models work</a>). In the code, <code>layers</code>, <code>kv_heads</code> and <code>head_size</code> describe the shape of the model. The value 4.9 bits stands for a compressed copy of the weights, explained below under quantization.</p>
+<pre><code class="lang-python"># memory.py
+def memory(params, bits, layers, kv_heads, head_size, tokens, users, kv_bytes=2):
+    weights = params * bits / 8
+    per_token = 2 * layers * kv_heads * head_size * kv_bytes   # 2: key and value
+    return weights / 1e9, per_token * tokens * users / 1e9, per_token
+
+for bits in (16, 4.9):
+    for users in (1, 10):
+        w, kv, per_token = memory(8.19e9, bits, 36, 8, 128, tokens=8000, users=users)
+        print(f"Qwen3 8B, {bits:4} bits, {users:2} requests: "
+              f"weights {w:4.1f} GB + requests {kv:4.1f} GB = {w + kv:4.1f} GB")
+print(f"each token of context: {per_token:,} bytes")
+
+small = memory(494e6, 16, 24, 2, 64, tokens=8192, users=1)
+print(f"Qwen2.5 0.5B, 8,192 tokens in total: {small[1] * 1e9 / 2**20:.0f} MiB")</code></pre>
+<pre><code class="lang-text">Qwen3 8B,   16 bits,  1 requests: weights 16.4 GB + requests  1.2 GB = 17.6 GB
+Qwen3 8B,   16 bits, 10 requests: weights 16.4 GB + requests 11.8 GB = 28.2 GB
+Qwen3 8B,  4.9 bits,  1 requests: weights  5.0 GB + requests  1.2 GB =  6.2 GB
+Qwen3 8B,  4.9 bits, 10 requests: weights  5.0 GB + requests 11.8 GB = 16.8 GB
+each token of context: 147,456 bytes
+Qwen2.5 0.5B, 8,192 tokens in total: 96 MiB</code></pre>
+<p>The shape numbers come from the model's public <a href="https://huggingface.co/Qwen/Qwen3-8B/blob/main/config.json">config.json</a>. I checked the last line on a real server. llama.cpp printed <code>llama_kv_cache: size = 96.00 MiB</code>, exactly as calculated. Two warnings: a server also needs working space, so keep 1 to 2 GB free. And some newer models store part of this memory in another way, so the formula gives too much for them. Always confirm in the server log.</p>
+<figure class="diagram"><svg viewBox="0 0 860 300" role="img" aria-label="Two bars of the same 24 gigabyte GPU. Top: 16-bit weights take 16.4 GB, working space 1.5 GB, and only 5 requests of 8,000 tokens fit. Bottom: 4.9-bit weights take 5 GB, and 14 requests fit.">
+<text class="d-title" x="20" y="28">Weights in 16 bits: room for 5 requests</text>
+<rect class="d-box d-info" x="20" y="42" width="541" height="62"/><text class="d-mid" x="290" y="79">weights 16.4 GB</text>
+<rect class="d-box" x="561" y="42" width="50" height="62"/>
+<rect class="d-box d-msg" x="611" y="42" width="39" height="62"/><rect class="d-box d-msg" x="650" y="42" width="39" height="62"/><rect class="d-box d-msg" x="689" y="42" width="39" height="62"/><rect class="d-box d-msg" x="728" y="42" width="39" height="62"/><rect class="d-box d-msg" x="767" y="42" width="39" height="62"/>
+<text class="d-title" x="20" y="150">Weights in 4.9 bits: room for 14 requests</text>
+<rect class="d-box d-info" x="20" y="164" width="165" height="62"/><text class="d-mid" x="102" y="201">weights 5 GB</text>
+<rect class="d-box" x="185" y="164" width="50" height="62"/>
+<rect class="d-box d-msg" x="235" y="164" width="39" height="62"/><rect class="d-box d-msg" x="274" y="164" width="39" height="62"/><rect class="d-box d-msg" x="313" y="164" width="39" height="62"/><rect class="d-box d-msg" x="352" y="164" width="39" height="62"/><rect class="d-box d-msg" x="391" y="164" width="39" height="62"/><rect class="d-box d-msg" x="430" y="164" width="39" height="62"/><rect class="d-box d-msg" x="469" y="164" width="39" height="62"/><rect class="d-box d-msg" x="508" y="164" width="39" height="62"/><rect class="d-box d-msg" x="547" y="164" width="39" height="62"/><rect class="d-box d-msg" x="586" y="164" width="39" height="62"/><rect class="d-box d-msg" x="625" y="164" width="39" height="62"/><rect class="d-box d-msg" x="664" y="164" width="39" height="62"/><rect class="d-box d-msg" x="703" y="164" width="39" height="62"/><rect class="d-box d-msg" x="742" y="164" width="39" height="62"/>
+<path class="d-line bad d-dash" d="M812 32V240"/><text class="d-small" x="812" y="258" text-anchor="end">end of the 24 GB card</text>
+<text class="d-small" x="20" y="258">Large box: weights. Plain box: working space. Small boxes, each: one request of 8,000 tokens (1.2 GB).</text>
+<text class="d-small" x="20" y="282">Both bars use the same scale.</text>
+</svg><figcaption>Fewer bits do more than make the model fit. They turn into room for more people at the same time.</figcaption></figure>
+<h3>Quantization: round the weights, keep the pattern</h3>
+<p><b>Quantization</b> stores each weight with fewer bits. Take a block of 32 weights, find the largest, and divide the range into steps. In 4 bits you get 16 possible values, so you save one small whole number per weight plus one shared scale per block.</p>
+<pre><code class="lang-python"># quant.py: a simple version of the idea. Real methods are smarter.
+import numpy as np
+rng = np.random.default_rng(0)
+w = rng.normal(0, 0.02, size=(4096, 32)).astype(np.float32)   # invented, in blocks of 32
+
+def quantize(w, bits):
+    top = 2 ** (bits - 1) - 1                            # 127 for 8 bits, 7 for 4 bits
+    scale = np.abs(w).max(axis=1, keepdims=True) / top   # one scale per block
+    q = np.round(w / scale).astype(np.int8)
+    return q, scale
+
+for bits in (8, 4, 2):
+    q, scale = quantize(w, bits)
+    err = np.abs(q * scale - w).mean() / np.abs(w).mean()
+    size = bits + 32 / 32            # one 32-bit scale for 32 weights
+    print(f"{bits} bits: {size:.0f} bits per weight with the scale, "
+          f"average error {err:.1%}")
+print("one block, first 5 weights:", w[0, :5].round(4), "-&gt;", quantize(w, 4)[0][0, :5])</code></pre>
+<pre><code class="lang-text">8 bits: 9 bits per weight with the scale, average error 0.6%
+4 bits: 5 bits per weight with the scale, average error 10.2%
+2 bits: 3 bits per weight with the scale, average error 69.1%
+one block, first 5 weights: [ 0.0025 -0.0026  0.0128  0.0021 -0.0107] -> [ 0  0  2  0 -2]</code></pre>
+<p>Two lessons. The error is tiny at 8 bits, noticeable at 4, and huge at 2. And "4-bit" files are larger than 4 bits per weight. For Llama 3.1 8B, llama.cpp lists 4.89 bits for its Q4_K_M format and 8.50 for Q8_0 (<a href="https://github.com/ggml-org/llama.cpp/blob/master/tools/quantize/README.md">table in the README</a>, checked December 2026). For small models the gap is wider. The official Q4_K_M file for Qwen2.5 0.5B is 491 MB, about 8 bits for each of its 494 million weights. It stores the word table twice and keeps some tables more precise. Trust the file size, not the name.</p>
+<p>Weight error is not answer quality. A model can lose nothing on easy questions and fail more often on long ones, on numbers, or in Hindi. Run your own eval on the exact quantized file you will ship.</p>
+
+<h2>Your own GPU pays only while it is busy</h2>
+<p>Three open-source servers cover most cases. All three offer an API in the OpenAI style, so your client code from <a href="#model-apis">Calling models from code</a> mostly needs a new base URL.</p>
+<table><thead><tr><th>Server</th><th>Good for</th><th>Know this first (official docs, December 2026)</th></tr></thead><tbody>
+<tr><td><b>Ollama</b></td><td>Your laptop, quick trials</td><td>On most systems it handles one request per model at a time, and the default context is 4,096 tokens. A model leaves memory after 5 idle minutes (<a href="https://docs.ollama.com/faq">FAQ</a>)</td></tr>
+<tr><td><b>llama.cpp</b></td><td>One program for CPU, Mac or a small GPU, with full control</td><td>Uses GGUF files (its own model format), often already quantized. With the command below, <code>-c</code> is the total context, split between the slots (the places for running requests) (<a href="https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md">server docs</a>)</td></tr>
+<tr><td><b>vLLM</b></td><td>Many users on a server GPU</td><td>Made for Linux (on Windows it needs WSL). Handles KV memory in small pages, which its authors measured at 2 to 4 times the throughput of earlier servers (<a href="https://arxiv.org/abs/2309.06180">paper</a>). When that memory runs out, it pauses requests and recomputes them (<a href="https://docs.vllm.ai/en/stable/configuration/optimization.html">tuning guide</a>)</td></tr></tbody></table>
+<pre><code class="lang-bash"># Ollama (from the docs, not run for this chapter)
+ollama run gemma4:e2b
+
+# llama.cpp: 4 requests at once, 2,048 tokens each (run for this chapter)
+llama-server -m qwen2.5-0.5b-instruct-q4_k_m.gguf -c 8192 -np 4 --port 8099 -lv 4
+
+# vLLM on a Linux GPU machine (from the docs, not run for this chapter)
+# On 24 GB, only a few full requests fit beside the 16-bit weights
+vllm serve Qwen/Qwen3-8B --revision COMMIT_HASH --max-model-len 8000 --max-num-seqs 4</code></pre>
+<pre><code class="lang-text">llama_kv_cache: size =   96.00 MiB (  2048 cells,  24 layers,  4/4 seqs), ...
+srv    load_model: initializing, n_slots = 4, n_ctx_slot = 2048, ...
+
+user:  Name three parts of a bicycle. Only the names.
+model: Sure, here are the names of the three parts of a bicycle: 1. **Chain** - This
+       is the main component that connects the front wheel to the rear wheel. ...</code></pre>
+<p>The server works. The answer ignores the instruction, and it is wrong: a chain connects the pedals to the rear wheel. "It runs on my machine" says nothing about quality.</p>
+<div class="warn"><p><b>Never put a model server on the open internet.</b> vLLM's <code>--api-key</code> protects only some paths, and its docs say not to rely on it alone (<a href="https://docs.vllm.ai/en/stable/usage/security.html">security page</a>). Put it on a private network behind your own backend, which does login, limits and logging.</p></div>
+<h3>The break-even sum</h3>
+<p>An API charges for each token. A GPU charges for each hour, also at 4 in the morning. One L4 GPU with 24 GB costs $0.74 per hour at <a href="https://modal.com/pricing">Modal</a>, about $540 a month if it never stops. A small API model such as gpt-6-luna costs $0.10 per million input tokens and $0.50 per million output tokens (<a href="https://developers.openai.com/api/docs/pricing">OpenAI prices</a>, both checked December 2026). With 1,500 tokens in and 300 out, one request costs $0.0003. The GPU's rent alone would buy about 1.8 million of them.</p>
+<div class="lab" data-lab="own-models-calculator" data-title="Will it fit, and will it pay?" data-goal="First make 8 requests fit on the 24 GB card. Then look for a request volume where your own GPU wins, if there is one, against the small API model and against the medium one."></div>
+<p>Three things usually surprise people. The GPU must be big enough for the busy hour, so it is idle for most of the day. People cost money too: someone must patch it, watch it and restart it at night. And cheap API models are very hard to beat, while expensive ones are not.</p>
+<p>Money is not the only reason to host a model yourself. Good reasons are data that may not leave your network, work without internet, a tuned model that nobody else will host, and a model version that never changes under you. A small classifier on the CPU you already pay for is the easiest case of all.</p>
+<div class="try"><h3>Try it: decide for a real case</h3><p>An invented insurance app gets 3,000 messages a day, with 1,200 tokens in and 250 out. The team wants to host Qwen3 8B "to save money". Use the calculator and write a three-sentence answer.</p><details><summary>Show one solution</summary><p>With the small API model, this costs 3,000 × 30.4 × (1,200 × $0.10 + 250 × $0.50) ÷ 1,000,000, about $22 a month. One GPU costs about $540 before anyone maintains it, so saving money is not a valid reason. If customer data may not leave the country or the company, that can be a good reason, but first check whether an API with the right contract and region solves it.</p></details></div>
+
+<h2>A model file is a release, not an attachment</h2>
+<p>Imagine this. The new classifier passes every test on your laptop. After the release, nothing gets better. Two days later someone looks: the server still runs last month's weights. Both files were called <code>model_final.bin</code>, and the copy step had kept the old one. Every check was green.</p>
+<p>A <b>model registry</b> is a place where every model version is stored once, never changed, and described. It must answer four questions: Which exact files? Which data and code made them? Which test results? Which version is live now? <a href="https://mlflow.org/docs/latest/ml/model-registry/">MLflow</a> does this with numbered versions and movable labels called aliases, such as <code>champion</code>. The idea fits in one small file:</p>
+<pre><code class="lang-python"># registry.py
+import hashlib, json, pathlib, shutil
+
+ROOT = pathlib.Path("registry")
+
+def sha256(path):
+    return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+
+def register(name, version, files, card):
+    """Copy the files to a folder that never changes. The card says how they were made."""
+    folder = ROOT / name / version
+    folder.mkdir(parents=True)              # fails if this version already exists
+    for f in files:
+        shutil.copy(f, folder / pathlib.Path(f).name)
+    card["files"] = {p.name: sha256(p) for p in sorted(folder.iterdir())}
+    (folder / "card.json").write_text(json.dumps(card, indent=2))
+
+def point(name, alias, version):
+    """Move a label such as "production". To go back, call it with the old version."""
+    assert (ROOT / name / version / "card.json").exists(), "unknown version"
+    (ROOT / name / f"{alias}.alias").write_text(version)
+
+def load(name, alias):
+    version = (ROOT / name / f"{alias}.alias").read_text()
+    folder = ROOT / name / version
+    card = json.loads((folder / "card.json").read_text())
+    for file, expected in card["files"].items():
+        if not (folder / file).exists() or sha256(folder / file) != expected:
+            raise RuntimeError(
+                f"{name} {version}: {file} is missing or changed, refusing to start")
+    return version, folder, card
+
+if __name__ == "__main__":
+    import numpy as np
+    shutil.rmtree(ROOT, ignore_errors=True)
+    np.savez("weights.npz", w=np.zeros(384), b=0.0)   # put your real weights here
+    register("refund", "v1", ["weights.npz"], {
+        "encoder": "sentence-transformers/all-MiniLM-L6-v2",
+        "encoder_revision": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+        "threshold": 0.4, "data_sha256": sha256("messages.txt"),
+        "test": "found 9/10, false alarms 2/30"})
+    point("refund", "production", "v1")
+    version, folder, card = load("refund", "production")
+    print("loaded", version, "with threshold", card["threshold"])
+    (folder / "weights.npz").unlink()    # the accident: the file never arrived
+    try:
+        load("refund", "production")
+    except RuntimeError as e:
+        print("RuntimeError:", e)</code></pre>
+<pre><code class="lang-text">loaded v1 with threshold 0.4
+RuntimeError: refund v1: weights.npz is missing or changed, refusing to start</code></pre>
+<ul><li><b>The cut-off, encoder version and preprocessing travel with the weights.</b> A new cut-off is a new version.</li><li><b>A fingerprint (SHA-256) proves the file is the one you tested.</b> It catches missing, half-copied and replaced files.</li><li><b>Going back is one call</b> with the old version name. Practise it.</li><li><b>Load weights, not code.</b> Python's pickle format can run code when it opens a file. For files from outside, prefer <a href="https://huggingface.co/docs/safetensors/index">safetensors</a> or GGUF, and pin the exact commit.</li></ul>
+<p>Release a new model like risky code. First let it run in the shadow: it scores real traffic, and its answers are logged but not used. Then give it a small share of users, then everyone (<a href="#operate">CI, deployment and monitoring</a>). Ask the running server which version it loaded, and show that answer in its readiness check. Keep watching the share of alarms afterwards. If it doubles in a week, the world has changed or the input is broken.</p>
+<div class="try"><h3>Try it: put your classifier in the registry</h3><p>Save the real weights from <code>train.py</code> with <code>np.savez</code>, register them as <code>v2</code>, and write a <code>predict(text)</code> that uses only files from the registry. Then move the alias back to <code>v1</code>.</p><details><summary>Show one solution</summary><p>Save <code>w=clf.coef_[0]</code> and <code>b=clf.intercept_[0]</code>. To predict, load the card, create the encoder with the name and revision from the card, and calculate <code>score = 1 / (1 + np.exp(-(vector @ w + b)))</code>. Compare it with <code>card["threshold"]</code>. Check that the score is the same as <code>clf.predict_proba</code> for ten messages. Then call <code>point("refund", "production", "v1")</code> and load again. You no longer need scikit-learn on the server.</p></details></div>
+
+<h2>Common mistakes, and when to stop</h2>
+<ul><li><b>Fine-tuning to add knowledge.</b> The tone improves, the facts do not. Use search.</li><li><b>Splitting after making copies.</b> The better your score looks, the harder you should search for a leak.</li><li><b>Tuning on the test set in small steps.</b> Five looks, five small fixes, and it has become a validation set. Collect fresh test rows for the final score.</li><li><b>Keeping the cut-off when the model changes.</b> Every retrain, quantization or encoder update needs a new check.</li><li><b>Testing the 16-bit model and shipping the 4-bit file.</b> Those are two different models.</li><li><b>Comparing a GPU at 100% use with an API bill.</b> Use your real busy hour and add the people.</li></ul>
+<p>Do not train your own model while the prompt still changes every week, while you have no eval set, or when nobody will own the model in six months. A tuned model is a small product: it needs data, tests, releases and a person. If a good prompt passes your evals at a price you can accept, you are finished, and that is a success.</p>

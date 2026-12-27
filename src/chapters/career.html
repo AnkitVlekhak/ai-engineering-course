@@ -1,0 +1,452 @@
+<p>You send forty applications. Each says you know Python, RAG, agents and LangChain. So do the other applications. Nobody writes back, and you do not know why. A list of tool names asks the reader to trust you. A short report that says "this failed 3 times in 20, here is why, here is what I changed" lets them check you.</p>
+<p>Keep one idea in mind: <b>hiring is a search for evidence under time pressure</b>. Your portfolio, interview answers and take-home task (a small project a company asks you to do on your own) are all ways to hand someone evidence.</p>
+
+<h2>Employers ask for more than model calls</h2>
+<p>Start with real job posts. These six were open on the companies' own job boards in December 2026. Posts close, so a link may be gone when you click it.</p>
+<table><thead><tr><th>Posting</th><th>What it asks for, in short</th><th>Notice</th></tr></thead><tbody>
+<tr><td><a href="https://jobs.ashbyhq.com/notion/85947779-6b87-466a-98bc-30a640448c28">Notion: Software Engineer, Early Career (AI)</a></td><td>Ship an AI feature, add monitoring and guardrails, build evaluation sets</td><td>For under 2 years of experience. It says it is not a new graduate role.</td></tr>
+<tr><td><a href="https://job-boards.greenhouse.io/gitlab/jobs/8556658002">GitLab: Senior Applied AI Engineer</a></td><td>Internal tools: prompts, model choice by cost, agents, evals, guardrails against injection and data leaks</td><td>Asks you to be ready to say "this doesn't need AI".</td></tr>
+<tr><td><a href="https://jobs.ashbyhq.com/ramp/d204e136-2749-42de-82b4-88a0dd352090">Ramp: Applied AI Engineer</a></td><td>Full-stack work: agents, RAG, structured extraction, fine-tuning, inference infrastructure</td><td>Web and backend skill comes first in the list of needs.</td></tr>
+<tr><td><a href="https://databricks.com/company/careers/open-positions/job?gh_jid=8878948002">Databricks: AI Engineer, AI FDE (Bengaluru)</a></td><td>FDE means forward deployed engineer: you build with the customer. RAG, multi-agent systems, fine-tuning, production deployment with evaluation</td><td>Also wants data science experience and the ability to teach customers.</td></tr>
+<tr><td><a href="https://jobs.ashbyhq.com/linear/b4a7764e-c680-4bdf-9956-dc78f2ca94d5">Linear: Senior or Staff Product Engineer, Applied AI</a></td><td>AI features inside a product: backend, prompts, evaluation, TypeScript and React</td><td>Five or more years. Product judgement is named.</td></tr>
+<tr><td><a href="https://boards.greenhouse.io/figma/jobs/6283943004?gh_jid=6283943004">Figma: AI Engineer</a></td><td>A finance systems role: planning software, SQL, Python, AI automation</td><td>Same title, very different job. Read the duties, not the title.</td></tr>
+</tbody></table>
+<p>Six posts are not a survey, but three patterns are worth acting on. First, ordinary engineering comes with the job: APIs, databases, deployment. Second, four of the six name <a href="#evals">evals</a> or evaluation as part of the work. Third, some ask openly for judgement: when to use a model, what it costs, what can go wrong.</p>
+<p>LinkedIn data gives a wider picture. It ranked AI engineer first among the fastest-growing US roles over three years, with LangChain, RAG and PyTorch as the most common skills, and a median of 3.7 years of earlier experience (<a href="https://www.linkedin.com/pulse/linkedin-jobs-rise-2026-25-fastest-growing-roles-us-linkedin-news-dlb1c">Jobs on the Rise, January 2026</a>). It later reported that entry-level AI engineer hiring rose 68% in a year in the US and 55% in India (<a href="https://news.linkedin.com/2026/linkedin-data-shows-where-opportunity-is-emerging-as-work-changes">October 2026</a>). Growth from a small base can look large, so do not read this as easy hiring. In the January list, the most common earlier jobs were software engineer, data scientist and full stack engineer, so moving from software is a well-used route.</p>
+
+<h2>A portfolio is evidence someone can check</h2>
+<p>A reviewer opens your repository. They see a chat window, a list of libraries and a screenshot of one good answer. They cannot tell whether it works on the second question.</p>
+<p>Three artifacts fix this, and one project is enough to hold all three.</p>
+<figure class="diagram"><svg viewBox="0 0 800 235" role="img" aria-label="Three portfolio artifacts, each under the question it answers. Eval report answers: does it work. Failure analysis answers: what did you learn. Live demo answers: is it real.">
+<rect class="d-box" x="20" y="20" width="235" height="60"/>
+<text class="d-mid d-title" x="137.5" y="55">Does it work?</text>
+<path class="d-line" marker-end="url(#arrow)" d="M137 80V118"/>
+<rect class="d-box d-ok" x="20" y="120" width="235" height="95"/>
+<text class="d-mid d-title" x="137.5" y="152.5">Eval report</text>
+<text class="d-mid d-small" x="137.5" y="172.5">cases, scores, ranges,</text>
+<text class="d-mid d-small" x="137.5" y="192.5">and what still fails</text>
+<rect class="d-box" x="285" y="20" width="235" height="60"/>
+<text class="d-mid d-title" x="402.5" y="55">What did you learn?</text>
+<path class="d-line" marker-end="url(#arrow)" d="M402 80V118"/>
+<rect class="d-box d-msg" x="285" y="120" width="235" height="95"/>
+<text class="d-mid d-title" x="402.5" y="152.5">Failure analysis</text>
+<text class="d-mid d-small" x="402.5" y="172.5">one failure, its cause,</text>
+<text class="d-mid d-small" x="402.5" y="192.5">the fix, the numbers</text>
+<rect class="d-box" x="550" y="20" width="235" height="60"/>
+<text class="d-mid d-title" x="667.5" y="55">Is it real?</text>
+<path class="d-line" marker-end="url(#arrow)" d="M667 80V118"/>
+<rect class="d-box d-info" x="550" y="120" width="235" height="95"/>
+<text class="d-mid d-title" x="667.5" y="152.5">Live demo</text>
+<text class="d-mid d-small" x="667.5" y="172.5">a stranger can use it,</text>
+<text class="d-mid d-small" x="667.5" y="192.5">and try to break it</text>
+</svg><figcaption>A reviewer has a few minutes. Give them something to check, one artifact for each doubt.</figcaption></figure>
+<h3>The eval report</h3>
+<p>One page. What the system is for, which cases you tested, how many passed before and after your change, and what still fails. The script below produces that page. The results in it are invented so that it runs on its own. The <code>wilson</code> function gives the 95% range: where the true pass rate probably lies, given how few cases you have.</p>
+<pre><code class="lang-python"># report.py: turn eval results into a page a stranger can check.
+from collections import Counter
+from math import sqrt
+
+def wilson(passed: int, n: int, z: float = 1.96) -&gt; tuple[float, float]:
+    p, d = passed / n, 1 + z * z / n
+    mid = (p + z * z / (2 * n)) / d
+    half = z * sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return max(0.0, mid - half), min(1.0, mid + half)
+
+def score(rows, key) -&gt; str:
+    k, n = sum(r[key] for r in rows), len(rows)
+    lo, hi = wilson(k, n)
+    return f"{k}/{n} = {k / n:.0%} (95% range {lo:.0%} to {hi:.0%})"
+
+def report(rows: list[dict]) -&gt; str:
+    out = ["# Eval report", ""]
+    for group in sorted({r["group"] for r in rows}):
+        part = [r for r in rows if r["group"] == group]
+        out += [f"## {group}",
+                f"- before: {score(part, 'before')}",
+                f"- after:  {score(part, 'after')}"]
+    fixed = sum(r["after"] and not r["before"] for r in rows)
+    broke = sum(r["before"] and not r["after"] for r in rows)
+    left = Counter(r["why"] for r in rows if not r["after"])
+    out += ["", f"Same cases, compared one by one: {fixed} fixed, {broke} broken.", "",
+            "## What still fails"]
+    out += [f"- {why}: {n}" for why, n in left.most_common()]
+    return "\n".join(out)
+
+# Invented results, so the script runs. Load your own from a JSONL file instead.
+def case(group, before, after, why=""):
+    return {"group": group, "before": before, "after": after, "why": why}
+
+rows = ([case("normal questions", True, True)] * 52
+        + [case("normal questions", False, True)] * 5
+        + [case("normal questions", True, False, "refused a harmless question")] * 2
+        + [case("normal questions", False, False, "wrong number copied")]
+        + [case("must refuse", True, True)] * 14
+        + [case("must refuse", False, True)] * 3
+        + [case("must refuse", False, False, "gave tax advice in Spanish")] * 3)
+print(report(rows))</code></pre>
+<p>Running it prints:</p>
+<pre><code class="lang-text"># Eval report
+
+## must refuse
+- before: 14/20 = 70% (95% range 48% to 85%)
+- after:  17/20 = 85% (95% range 64% to 95%)
+## normal questions
+- before: 54/60 = 90% (95% range 80% to 95%)
+- after:  57/60 = 95% (95% range 86% to 98%)
+
+Same cases, compared one by one: 8 fixed, 2 broken.
+
+## What still fails
+- gave tax advice in Spanish: 3
+- refused a harmless question: 2
+- wrong number copied: 1</code></pre>
+<p>Look at the "must refuse" group. The score rose from 70% to 85%, but the two ranges overlap a lot: 20 cases are too few to be sure. The line "8 fixed, 2 broken" adds what the averages hide. Both scores rose, yet the change also broke two normal questions.</p>
+<h3>The failure analysis</h3>
+<p>Choose one failure that taught you something. Write five short parts: what a user saw, how you reproduced it, the cause, the change, and the numbers before and after. A small reproduction is worth more than a long story. Here is one for a common bug: two providers in a chain, and one time budget. The "rules answer" in it is a plain reply built without a model.</p>
+<pre><code class="lang-python"># fallback.py: a failure analysis you can run. No API key, no network.
+import asyncio, random
+
+async def provider(kind: str, rng: random.Random) -&gt; str:
+    if kind == "hung":
+        await asyncio.sleep(3600)          # accepts the request, never answers
+    await asyncio.sleep(rng.uniform(0.01, 0.02))
+    return "model answer"
+
+async def chain(primary: str, per_try: float, rng) -&gt; str:
+    for kind in (primary, "healthy"):      # primary first, then the backup
+        try:
+            return await asyncio.wait_for(provider(kind, rng), per_try)
+        except asyncio.TimeoutError:
+            continue
+    return "rules answer"
+
+async def reply(primary: str, total: float, per_try: float, rng) -&gt; str:
+    try:
+        return await asyncio.wait_for(chain(primary, per_try, rng), total)
+    except asyncio.TimeoutError:
+        return "rules answer"              # the whole budget is gone
+
+async def main() -&gt; None:
+    TOTAL = 0.5                            # stands for a 10 second budget
+    for label, per_try in [("before: each try may use all", TOTAL),
+                           ("after: each try may use 30%", TOTAL * 0.3)]:
+        rng = random.Random(1)             # same delays for both versions
+        for primary in ("healthy", "hung"):
+            calls = [reply(primary, TOTAL, per_try, rng) for _ in range(50)]
+            got = await asyncio.gather(*calls)
+            share = got.count("model answer") / len(got)
+            print(f"{label:30} primary {primary:8} model answers {share:4.0%}")
+
+asyncio.run(main())</code></pre>
+<pre><code class="lang-text">before: each try may use all   primary healthy  model answers 100%
+before: each try may use all   primary hung     model answers   0%
+after: each try may use 30%    primary healthy  model answers 100%
+after: each try may use 30%    primary hung     model answers 100%</code></pre>
+<p>With the old limits, a silent primary used the whole budget, so the backup existed only on paper. A shorter limit for each try gave it time to run. State the limits too: a primary that is slow but working now gets cut off sooner, and two hung providers still mean no model answer. <a href="#reliability">Timeouts, retries and fallbacks</a> covers the full design.</p>
+<h3>The live demo</h3>
+<p>A public demo is also a public attack surface, so keep it small. Use invented data only. Set a spending limit with your provider, a request limit per visitor and a size limit per request. Add one switch that turns the model off and serves a fixed message. Put three example questions on the page, including one the system should refuse. <a href="#operate">CI, deployment and monitoring</a> and <a href="#privacy">Privacy and security</a> show how.</p>
+
+<h2>Write a case study without leaking anything</h2>
+<p>A <b>case study</b> tells the story of one problem and what you did about it. The safest one is about code and data that you may show, and you already have that: the companion app in <code>project/</code>.</p>
+<div class="repo"><h3>Example: a case study you can publish today</h3>
+<p>This one uses the companion app, its fake provider and numbers you can measure again yourself.</p>
+<ul>
+<li><b>What a user saw.</b> In a test, I set the first provider's limit equal to the whole 10 second budget and made that provider hang. The user waited 10.0 seconds and got a quoted note instead of an answer.</li>
+<li><b>How I reproduced it.</b> A script calls <code>respond()</code> with a hanging fake first and a healthy one second. It needs no key.</li>
+<li><b>Cause.</b> The first try used all the time. The backup was called 0 times.</li>
+<li><b>Change.</b> The first piece of text must arrive within 3 seconds: <code>first_token_s</code> in <code>project/app/pipeline.py</code>.</li>
+<li><b>Before and after.</b> 10.0 seconds with a quoted note, then 3.8 seconds with a full answer.</li>
+<li><b>Limits.</b> One question, one kind of failure, a fake model. I did not measure how often real providers hang.</li>
+</ul>
+<p>The script is in milestone 4 of <a href="#project">Build a complete AI app</a>. Run it, then write about a break of your own: your numbers are worth more than these.</p></div>
+<h3>When the work belongs to someone else</h3>
+<p>A story from a job can be strong too, but the code and data are probably not yours to publish. One careless paste can put a customer's private details on the public internet.</p>
+<p><b>Get written permission first</b> from whoever owns the code before you describe the work, and ask them to read the draft. If the answer is no, you still keep the skill: build the same general kind of failure in a new toy project, with invented data, and write about that.</p>
+<table><thead><tr><th>Keep in</th><th>Take out</th></tr></thead><tbody>
+<tr><td>The kind of product, in general words ("a booking assistant")</td><td>Company, product and people's names</td></tr>
+<tr><td>The type of fault and why it happens</td><td>Internal file paths, commit ids, screenshots, copied code</td></tr>
+<tr><td>Your method: how you reproduced and measured it</td><td>Any real message, document, log line or database row</td></tr>
+<tr><td>Numbers from your own toy rebuild, or approved real ones</td><td>Weaknesses that are not fixed yet, always</td></tr>
+<tr><td>What you would do differently, and what you did not check</td><td>Blame. Describe the system, not the person who wrote it.</td></tr>
+</tbody></table>
+<p>The last row follows the idea of a <a href="https://sre.google/sre-book/postmortem-culture/">blameless postmortem</a>: assume people acted sensibly with what they knew, and ask what let the fault through.</p>
+<p>Do not publish a copy of the repository, even after deleting files. Git keeps history. Even if you rewrite that history, clones, forks and cached views can still hold the data (<a href="https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository">GitHub docs</a>, checked December 2026). Start a new repository and type the toy code fresh.</p>
+<p>Never open a production log to find a good example. Logs often hold whole messages, and a pasted line looks harmless until someone recognises it. Write your own example.</p>
+<p>A small scanner catches the careless mistakes. It takes your draft and a private list of words that must never appear, such as company and product names. Keep that list outside the published repository.</p>
+<pre><code class="lang-python"># leakcheck.py: stop a draft from leaving your machine with private text in it.
+import re, sys
+from pathlib import Path
+
+PATTERNS = {
+    "email address": r"[\w.+-]+@[\w-]+\.[\w.]+",
+    "phone-like number": r"(?&lt;!\d)(?:\+?91[ -]?)?[6-9]\d{4}[ -]?\d{5}(?!\d)",
+    "secret-like key": r"\b(?:sk|gsk|ghp|AKIA)[-_A-Za-z0-9]{12,}",
+    "file path": r"(?:/Users/|/home/|[A-Z]:\\)\S+"
+                 r"|\b\w+/\w+[\w/]*\.(?:py|json|yml|xlsx|csv|pdf)\b",
+    "commit id": r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b",
+}
+
+def find_leaks(text: str, private_words: list[str]) -&gt; list[tuple[int, str, str]]:
+    checks = {name: re.compile(p) for name, p in PATTERNS.items()}
+    if private_words:
+        any_word = "|".join(map(re.escape, private_words))
+        checks["private word"] = re.compile(any_word, re.I)
+    return [(n, name, m.group()) for n, line in enumerate(text.splitlines(), 1)
+            for name, rx in checks.items() for m in rx.finditer(line)]
+
+if __name__ == "__main__":
+    draft = Path(sys.argv[1]).read_text(encoding="utf-8")
+    words = []
+    if len(sys.argv) &gt; 2:
+        words = Path(sys.argv[2]).read_text(encoding="utf-8").split()
+    hits = find_leaks(draft, words)
+    for line, kind, value in hits:
+        print(f"line {line}: {kind}: {value}")
+    print(f"{len(hits)} to check")
+    sys.exit(1 if hits else 0)</code></pre>
+<p>Here is an invented draft, then the result with the private word "Acme":</p>
+<pre><code class="lang-text">How I fixed a slow fallback
+
+At Acme we changed orders/client.py in 3f9c2ab.
+Questions: ravi.k@example.com or 98765 43210.</code></pre>
+<pre><code class="lang-text">line 3: file path: orders/client.py
+line 3: commit id: 3f9c2ab
+line 3: private word: Acme
+line 4: email address: ravi.k@example.com
+line 4: phone-like number: 98765 43210
+5 to check</code></pre>
+<div class="warn"><p><b>A clean scan is not permission to publish.</b> Patterns find the shapes they were written for. They miss a person's name, a health detail in ordinary words, and a sentence that identifies your employer by what it does.</p></div>
+<div class="try"><h3>Try it: beat the scanner</h3><p>Write one sentence that would harm someone if published and that <code>leakcheck.py</code> passes. Then decide what kind of check would catch it.</p>
+<details><summary>Show one solution</summary><p>Invented example: "The founder's cousin, the only tester on our team of four who uses a hearing aid, saw her payslip in another account." No email, number, path or listed word, yet it names a person in effect and reports a health fact and a security fault. Only a human reader catches this. Ask of each sentence: could someone work out who this is, and would they mind?</p></details></div>
+
+<h2>Answer a design question in seven moves</h2>
+<p>The interviewer says "Design a chatbot for our help centre" and waits. The tempting move is to draw a model, a vector database and an agent in the first minute. Then they ask "how many users?" or "what if it is wrong?" and the drawing has no answer.</p>
+<p>A <b>system design interview</b> is a conversation where you turn a vague request into a design and defend it. Interviewers differ, so treat this order as a practice habit, not a law.</p>
+<figure class="diagram"><svg viewBox="0 0 800 230" role="img" aria-label="Seven moves for a 45 minute design interview, in order: users and harm 5 minutes, success numbers 4, size it 4, simplest design 12, walk a failure 8, prove quality 7, trade-offs 5.">
+<rect class="d-box d-msg" x="20" y="20" width="170" height="70"/>
+<text class="d-mid" x="105" y="50">1. Users and harm</text>
+<text class="d-mid d-small" x="105" y="70">5 min</text>
+<rect class="d-box" x="215" y="20" width="170" height="70"/>
+<text class="d-mid" x="300" y="50">2. Success numbers</text>
+<text class="d-mid d-small" x="300" y="70">4 min</text>
+<rect class="d-box" x="410" y="20" width="170" height="70"/>
+<text class="d-mid" x="495" y="50">3. Size it</text>
+<text class="d-mid d-small" x="495" y="70">4 min</text>
+<rect class="d-box d-msg" x="605" y="20" width="170" height="70"/>
+<text class="d-mid" x="690" y="50">4. Simplest design</text>
+<text class="d-mid d-small" x="690" y="70">12 min</text>
+<rect class="d-box d-bad" x="117" y="140" width="170" height="70"/>
+<text class="d-mid" x="202" y="170">5. Walk a failure</text>
+<text class="d-mid d-small" x="202" y="190">8 min</text>
+<rect class="d-box d-ok" x="312" y="140" width="170" height="70"/>
+<text class="d-mid" x="397" y="170">6. Prove quality</text>
+<text class="d-mid d-small" x="397" y="190">7 min</text>
+<rect class="d-box" x="507" y="140" width="170" height="70"/>
+<text class="d-mid" x="592" y="170">7. Trade-offs</text>
+<text class="d-mid d-small" x="592" y="190">5 min</text>
+<path class="d-line" marker-end="url(#arrow)" d="M190 55H213"/>
+<path class="d-line" marker-end="url(#arrow)" d="M385 55H408"/>
+<path class="d-line" marker-end="url(#arrow)" d="M580 55H603"/>
+<path class="d-line" marker-end="url(#arrow)" d="M690 90V115H202V138"/>
+<path class="d-line" marker-end="url(#arrow)" d="M287 175H310"/>
+<path class="d-line" marker-end="url(#arrow)" d="M482 175H505"/>
+</svg><figcaption>A suggested split of 45 minutes, not a rule. Notice that drawing boxes is only one move of seven.</figcaption></figure>
+<ol>
+<li><b>Users and harm.</b> Who asks, about what, and what is the worst wrong answer? The harm decides how much checking you need.</li>
+<li><b>Success numbers.</b> Say how you will know it works: share of answers correct, share of unsafe cases caught, slowest acceptable wait, cost per answer.</li>
+<li><b>Size it.</b> Requests per day, peak rate, tokens, money. Show the working.</li>
+<li><b>Simplest design.</b> Start from <a href="#map">rules, search, then a model</a>. Add a part only when you can say which requirement needs it.</li>
+<li><b>Walk one request, then break it.</b> Follow a message through. Then the provider hangs, search returns nothing, or the user is hostile.</li>
+<li><b>Prove quality.</b> Where do test cases come from, what runs before a release, what do you watch afterwards?</li>
+<li><b>Trade-offs.</b> Say what you gave up and what you would build next.</li>
+</ol>
+<p>Move 3 is short arithmetic. <b>Little's law</b> says that the number of calls in progress equals arrival rate times the time each takes (see <a href="#scale">Speed, scale and cost</a>). The prices here are invented round numbers. In an interview, say that you would check the current price page. The refund helper makes three calls per request: extract the fields, draft the reply, check the draft.</p>
+<pre><code class="lang-python"># sizing.py: the arithmetic for a design interview. Prices are invented round numbers.
+def size(name, requests_per_day, calls, tokens_in, tokens_out, seconds_per_call,
+         peak_factor=5, usd_in=1.0, usd_out=5.0):
+    peak_rps = requests_per_day / 86_400 * peak_factor
+    in_flight = peak_rps * calls * seconds_per_call          # Little's law
+    day_in = requests_per_day * calls * tokens_in
+    day_out = requests_per_day * calls * tokens_out
+    cost = day_in / 1e6 * usd_in + day_out / 1e6 * usd_out
+    tpm = peak_rps * 60 * calls * (tokens_in + tokens_out)
+    print(f"{name}: peak {peak_rps:.2f} requests/s, {in_flight:.1f} calls in flight\n"
+          f"    {tpm / 1000:.0f}k tokens/min at peak, ${cost:.0f} per day")
+
+size("document assistant", 10_000, calls=1,
+     tokens_in=4_000, tokens_out=300, seconds_per_call=5)
+size("refund helper", 2_000, calls=3,
+     tokens_in=2_500, tokens_out=200, seconds_per_call=3)</code></pre>
+<pre><code class="lang-text">document assistant: peak 0.58 requests/s, 2.9 calls in flight
+    149k tokens/min at peak, $55 per day
+refund helper: peak 0.12 requests/s, 1.0 calls in flight
+    56k tokens/min at peak, $21 per day</code></pre>
+<p>This already steers the design. Three calls in flight is small, so you do not need your own model servers or a queueing system on day one. The token rate per minute is what you compare with your provider's limit.</p>
+
+<h2>Two designs, worked from the first question to the last</h2>
+<h3>Design 1: answer employees' questions from company documents</h3>
+<p><b>Ask first.</b> Say the interviewer's answers are: 5,000 employees, about 10,000 questions a day, documents in several systems, and some are visible only to some teams. The worst failure is showing a person text they may not read. A wrong policy answer is the second worst.</p>
+<p><b>Success numbers</b> (proposed targets, to agree with the interviewer): zero permission leaks in tests, the right passage in the top 5 results for 9 in 10 test questions, most answers within 8 seconds.</p>
+<p><b>Size.</b> About 3 model calls in flight at peak, from the script above.</p>
+<figure class="diagram"><svg viewBox="0 0 800 325" role="img" aria-label="Document assistant. When documents change, they are chunked, embedded with access labels and put in a search index. When a signed-in user asks, search is filtered by what the user may read, the model answers with citations and code checks the citations. If nothing good is found, the assistant says so.">
+<text class="d-title" x="20" y="28">When documents change</text>
+<rect class="d-box" x="20" y="42" width="190" height="62"/>
+<text class="d-mid" x="115" y="68">Documents</text>
+<text class="d-mid d-small" x="115" y="88">with access lists</text>
+<path class="d-line" marker-end="url(#arrow)" d="M210 73H278"/>
+<rect class="d-box" x="280" y="42" width="210" height="62"/>
+<text class="d-mid" x="385" y="68">Chunk and embed</text>
+<text class="d-mid d-small" x="385" y="88">keep the access labels</text>
+<path class="d-line" marker-end="url(#arrow)" d="M490 73H558"/>
+<rect class="d-box d-info" x="560" y="42" width="220" height="62"/>
+<text class="d-mid" x="670" y="78">Search index</text>
+<text class="d-title" x="20" y="150">When someone asks</text>
+<rect class="d-box" x="20" y="164" width="150" height="70"/>
+<text class="d-mid" x="95" y="194">Question</text>
+<text class="d-mid d-small" x="95" y="214">signed-in user</text>
+<path class="d-line" marker-end="url(#arrow)" d="M170 199H213"/>
+<rect class="d-box d-msg" x="215" y="164" width="215" height="70"/>
+<text class="d-mid" x="322.5" y="194">Search, filtered</text>
+<text class="d-mid d-small" x="322.5" y="214">by what they may read</text>
+<path class="d-line" marker-end="url(#arrow)" d="M430 199H473"/>
+<rect class="d-box" x="475" y="164" width="130" height="70"/>
+<text class="d-mid" x="540" y="194">Model</text>
+<text class="d-mid d-small" x="540" y="214">answers, cites</text>
+<path class="d-line" marker-end="url(#arrow)" d="M605 199H648"/>
+<rect class="d-box d-ok" x="650" y="164" width="130" height="70"/>
+<text class="d-mid" x="715" y="194">Check</text>
+<text class="d-mid d-small" x="715" y="214">citations real?</text>
+<path class="d-line d-dash" marker-end="url(#arrow)" d="M670 104V130H322V162"/>
+<path class="d-line bad" marker-end="url(#arrow)" d="M322 234V278H398"/>
+<rect class="d-box d-bad" x="400" y="250" width="220" height="58"/>
+<text class="d-mid" x="510" y="274">Nothing good found:</text>
+<text class="d-mid d-small" x="510" y="294">say so, show where to ask</text>
+</svg><figcaption>The permission filter sits inside search, before the model. Text the user may not read never reaches the prompt.</figcaption></figure>
+<p><b>Design.</b> This is <a href="#rag">RAG</a>: fetch relevant passages, then let the model answer from them. Documents are first chunked (cut into short passages) and embedded (turned into lists of numbers, so search can compare meaning). Use keyword and <a href="#embeddings">vector search</a> together, because employees type both exact codes and loose descriptions. Filter by permission inside the search query. Do not ask the model to hide things: a prompt is a request, not a lock. Require a citation for each claim and check in code that every cited passage was in the retrieved set.</p>
+<p><b>Failures.</b> A permission is removed, but the index still has the old label: update labels on a schedule you can state, or check permission again at answer time. The provider hangs: show the retrieved links with no summary. A document contains instructions to the model: the assistant has no tools and can only answer, so the damage is limited to a bad answer with a visible source.</p>
+<p><b>Quality.</b> Collect real questions, mark the right passage, and measure search alone before judging answers. Add leak tests with two users who have different rights.</p>
+<p><b>Trade-offs.</b> No agent, no fine-tuning, no long chat memory. Each can come later, when a measured failure asks for it.</p>
+
+<h3>Design 2: a helper that handles refund requests</h3>
+<p><b>Ask first.</b> About 2,000 requests a day. Today a person reads each one. Money moves, so the worst failures are paying twice, paying the wrong person and being talked into a refund.</p>
+<p><b>Success numbers</b> (again, proposed): no duplicate or unauthorised payment in tests, a high share of requests resolved without a person, and a random sample of automatic decisions reviewed weekly.</p>
+<p><b>Size.</b> About one model call in flight at peak. Safety drives this design, not load.</p>
+<figure class="diagram"><svg viewBox="0 0 800 285" role="img" aria-label="Refund helper. A model extracts the order id and reason from the message. Code checks policy and ownership and then takes one of three paths: pay once for small allowed refunds, ask a person above a limit, or explain why the order is not eligible.">
+<rect class="d-box" x="20" y="30" width="170" height="70"/>
+<text class="d-mid" x="105" y="60">Customer message</text>
+<text class="d-mid d-small" x="105" y="80">plain text</text>
+<path class="d-line" marker-end="url(#arrow)" d="M190 65H228"/>
+<rect class="d-box d-info" x="230" y="30" width="190" height="70"/>
+<text class="d-mid" x="325" y="60">Model extracts</text>
+<text class="d-mid d-small" x="325" y="80">order id, reason</text>
+<path class="d-line" marker-end="url(#arrow)" d="M420 65H458"/>
+<rect class="d-box d-ok" x="460" y="30" width="200" height="70"/>
+<text class="d-mid" x="560" y="60">Code decides</text>
+<text class="d-mid d-small" x="560" y="80">policy and ownership</text>
+<path class="d-line" d="M560 100V130M115 130H685"/>
+<path class="d-line ok" marker-end="url(#arrow)" d="M115 130V158"/>
+<path class="d-line msg" marker-end="url(#arrow)" d="M400 130V158"/>
+<path class="d-line bad" marker-end="url(#arrow)" d="M685 130V158"/>
+<rect class="d-box d-ok" x="20" y="160" width="190" height="80"/>
+<text class="d-mid" x="115" y="185">Small and allowed:</text>
+<text class="d-mid d-small" x="115" y="205">pay once, with an</text>
+<text class="d-mid d-small" x="115" y="225">idempotency key</text>
+<rect class="d-box d-msg" x="300" y="160" width="200" height="80"/>
+<text class="d-mid" x="400" y="185">Above the limit:</text>
+<text class="d-mid d-small" x="400" y="205">a person approves</text>
+<text class="d-mid d-small" x="400" y="225">then pay once</text>
+<rect class="d-box d-bad" x="585" y="160" width="200" height="80"/>
+<text class="d-mid" x="685" y="185">Not eligible:</text>
+<text class="d-mid d-small" x="685" y="205">explain, offer a</text>
+<text class="d-mid d-small" x="685" y="225">human contact</text>
+<text class="d-small" x="20" y="270">The model never holds the payment tool.</text>
+</svg><figcaption>The model reads language. Code moves money. A planted instruction in the message can change what is extracted, but not the policy.</figcaption></figure>
+<p><b>Design.</b> The steps are known in advance, so write a <b>workflow</b> (fixed code that calls a model at chosen points), not an <a href="#agents">agent</a> that picks its own steps. The model turns the message into fields and later words the reply. Code loads the order for the signed-in customer, applies the policy and decides. Payment uses an <b>idempotency key</b>, a label that makes a repeated request count once. Amounts above a limit wait for a person.</p>
+<p><b>Failures.</b> The payment call times out: you do not know if it happened, so retry with the same key, never a new one. The model extracts another customer's order id: the ownership check rejects it. A message says "a manager already approved this": approval is a record in your database, not a sentence in a message.</p>
+<p><b>Quality.</b> Cases with a known right decision, including hostile ones, run on every change. Before it may act alone, run it in shadow: the helper decides, a person still acts, and you compare (see <a href="#operate">deployment</a>).</p>
+<div class="lab" data-lab="career-interview" data-title="Practise a design interview" data-goal="Choose an answer for each decision and read why it holds or fails. Then change the fact the interviewer gives you, and see which of your answers stops being right."></div>
+
+<h2>Questions you should be able to answer</h2>
+<p>Say your answer aloud before you open each one. A strong answer is short, names a trade-off and says how you would check. Swap in your own examples.</p>
+<h3>Models and prompts</h3>
+<details><summary>Why does output usually cost more time than input?</summary><p>The model writes one token at a time, and each new token needs another pass that depends on the ones before. Input can be processed largely in parallel. So shortening the answer often helps latency more than trimming the prompt. I would confirm with timings from my own provider. (<a href="#llms">Language models</a>)</p></details>
+<details><summary>Does temperature 0 give the same answer every time?</summary><p>No. It makes the model pick the most likely token almost every time, which reduces variation, but a hosted model can still give different output. Some newer models do not accept the setting at all. My tests check properties of the answer, and repeat important cases. (<a href="#llms">Language models</a>)</p></details>
+<details><summary>The model returns broken JSON. What do you do?</summary><p>Use the provider's structured output with a schema where it exists, check the stop reason, because a cut-off answer is a common cause, then validate with a typed model. On failure, retry once with the error, then fall back. A valid shape can still hold wrong values, so I also check values against what I know. (<a href="#model-apis">Calling models</a>)</p></details>
+<details><summary>RAG, fine-tuning or a longer prompt?</summary><p>Facts that change or need a source: retrieval. A small, stable set of text: put it in the prompt. A behaviour or format that prompting cannot make reliable, with many good examples: consider fine-tuning. I would try them in order of cost and measure on the same cases. (<a href="#rag">RAG</a>, <a href="#own-models">own models</a>)</p></details>
+<h3>Search, tools and quality</h3>
+<details><summary>Answers from your RAG system are poor. Where do you look?</summary><p>First at whether the right passage was retrieved, using recall (the share of questions where the right passage came back) on labelled questions. If it was not, the fault is chunking, search or filtering, and no prompt will fix it. If it was, I look at how the context is laid out and whether the answer is faithful to it. (<a href="#rag">RAG</a>)</p></details>
+<details><summary>When would you not build an agent?</summary><p>When I can draw the path before the request arrives. Fixed code is cheaper, faster and testable. I use an agent when the next step depends on what was found, and then give it limits on steps, money and time, and approval for actions that cannot be undone. (<a href="#agents">Agents</a>)</p></details>
+<details><summary>How do you stop prompt injection?</summary><p>I cannot promise to stop it. Prompt injection is text that tries to give the model new orders. I limit what a successful attack can do: least privilege (only the rights it needs), permission checks in code, no path that combines private data, untrusted text and a way to send data out, and approval for risky actions. Filters are one layer, not the answer. (<a href="#safety">Safety</a>)</p></details>
+<details><summary>Your safety test passed 40 of 40. Is it 100% safe?</summary><p>No. A 95% Wilson interval for 40 of 40 runs from about 91% to 100%, and only for messages like those tested. If the author of the rules also wrote the cases, real users will differ. I would collect fresh cases from other people. (<a href="#evals">Evals</a>)</p></details>
+<details><summary>How do you know an LLM judge (a model that grades answers) is any good?</summary><p>I label a set by hand first, then compare the judge with my labels, looking at how many of the bad answers it finds and how many of its alarms are real. Overall agreement hides a judge that always says pass. (<a href="#evals">Evals</a>)</p></details>
+<h3>Production</h3>
+<details><summary>Your model provider stops responding. What does the user see?</summary><p>One deadline covers the request and each layer gets what is left. The first try gets only part of it, so a backup can run. A circuit breaker counts failures and stops us calling a dead provider. Behind everything is a plain rules answer or an honest error. I test this with a fake provider that never replies. (<a href="#reliability">Reliability</a>)</p></details>
+<details><summary>The service got slow. How do you find the cause?</summary><p>Look at p95 (the time that 95 in 100 requests beat) per step, not the average, and at which steps grew. Check for a blocking call on the event loop, a full pool or a provider limit. Under load, a small rise in traffic near capacity can cause a large rise in waiting. (<a href="#python-async">Async</a>, <a href="#scale">Scale</a>)</p></details>
+<details><summary>Cut the model bill in half. How?</summary><p>Measure where tokens go first. Then, in order of risk: stop calls that rules can answer, shorten history and answers, use prompt caching, batch work that can wait, and try a smaller model against the same evals. I would not add an answer cache for personal questions without thinking about who might receive whose answer. (<a href="#scale">Scale and cost</a>)</p></details>
+<details><summary>Can you stream and still check the answer?</summary><p>Yes, with a cost. Send status updates, then release text only after each complete sentence passes a check, and send a final version that replaces the screen. Checks that need the whole answer mean not streaming. (<a href="#streaming">Streaming</a>)</p></details>
+<details><summary>How do you release a prompt change safely?</summary><p>A prompt is part of the release, with a version. Run the eval gate, which must fail if it did not run. Then show it to a small share of users, watch chosen measures, and keep a way to switch back. (<a href="#operate">Operate</a>)</p></details>
+<details><summary>A user asks you to delete their data. What happens?</summary><p>I work from a data map: database, logs, traces, caches, search indexes, files, backups and vendors. I prove deletion with a marked test record that must disappear from each, and I say plainly where a backup or vendor keeps it for a set time. (<a href="#privacy">Privacy</a>)</p></details>
+<p>Expect one question about you: "Tell me about a bug you fixed." Use the failure analysis. Say what you believed first and how you found out it was wrong. When you do not know an answer, say so, then say how you would find out.</p>
+
+<h2>A take-home shows how you work when nobody is watching</h2>
+<p>A take-home task is a small project you do on your own. The brief says "build a question answering bot, about 4 hours". One candidate spends 20 hours and adds agents and three databases. Another spends 4, ships one plain path, tests it and lists what they left out. The second is far easier to review.</p>
+<ul>
+<li><b>Read the rules on AI tools first.</b> They differ. Anthropic, for example, asks candidates to do take-homes and live interviews without Claude unless told otherwise (<a href="https://www.anthropic.com/candidate-ai-guidance">candidate guidance</a>, checked December 2026). If a brief says nothing, ask.</li>
+<li><b>Make it run without your key.</b> Include a fake provider so the reviewer can run tests for free. Never commit a key.</li>
+<li><b>Include a tiny eval set.</b> Fifteen to thirty cases, a few that must be refused or answered "I do not know", and the results.</li>
+<li><b>Handle one failure well.</b> A provider timeout with a test is enough.</li>
+<li><b>Write the README for a tired reader.</b> How to run it, what you decided and why, what fails, what you would do with another week, and how long you took.</li>
+<li><b>Be ready to change it live.</b> Follow-up interviews often start from your own code, so only hand in code you can explain line by line.</li>
+</ul>
+<p>Some companies use paid work trials instead. Linear describes a paid trial of two to five days on a real project as its last step (<a href="https://linear.app/now/why-and-how-we-do-work-trials-at-linear">their account, 2023</a>). The same habits apply, plus one: ask questions early.</p>
+<p><b>When you would not do this:</b> if a task looks like unpaid product work, or is far larger than stated, ask about it or decline.</p>
+
+<h2>Learn on purpose: papers, news and a next direction</h2>
+<p>If you try to follow every new model and library, you will finish none of your own projects. Your best filter is your own eval set: a new model matters to you when it does better on your cases at a price and speed you can accept.</p>
+<h3>Read a paper in passes</h3>
+<p>Beginners often read from the first word and give up in the maths. S. Keshav's <a href="https://web.stanford.edu/class/ee384m/Handouts/HowtoReadPaper.pdf">How to Read a Paper</a> suggests up to three passes instead:</p>
+<ol class="flow"><li><b>Skim, 5 to 10 minutes</b><span>Title, summary, introduction, headings, conclusion. Stop here if it is not for you.</span></li><li><b>Read, up to an hour</b><span>Figures, tables and the argument. Skip proofs. Be able to explain it to a colleague.</span></li><li><b>Rebuild, 4 to 5 hours for a beginner</b><span>Recreate the work, at least in your head. Challenge each assumption. Keep this for papers you will use.</span></li></ol>
+<p>For AI papers, add four questions. What is it compared with? How many test cases, and is there a range? Could the model have seen the test during training? What does it cost to run?</p>
+<h3>Follow few sources</h3>
+<p>One hour a week is a sound start: the change notes of the provider and libraries you use, one practitioner who shows their experiments (<a href="https://simonwillison.net/">Simon Willison</a> is a good one), and at most one paper.</p>
+<h3>Then pick one direction to go deep</h3>
+<table><thead><tr><th>Direction</th><th>What you will work on</th><th>First thing to build</th></tr></thead><tbody>
+<tr><td><b>ML depth</b></td><td>How models learn, training, fine-tuning</td><td>A tiny language model, following <a href="https://karpathy.ai/zero-to-hero.html">Neural Networks: Zero to Hero</a>. Then <a href="#own-models">your own models</a>.</td></tr>
+<tr><td><b>Agents</b></td><td>Tool design, long tasks, recovery, approval</td><td>An agent with three tools and an eval that repeats each task several times</td></tr>
+<tr><td><b>Infrastructure</b></td><td>Serving, queues, cost, observability</td><td>A gateway in front of two providers, with limits, fallback and a load test</td></tr>
+<tr><td><b>Product</b></td><td>What to build, how people react to mistakes</td><td>A feature five real people use for two weeks, with their failures logged and read</td></tr>
+<tr><td><b>Safety</b></td><td>Attacks, guardrails, privacy, high-harm cases</td><td>A red team suite for your own app, organised with the <a href="https://genai.owasp.org/llm-top-10/">OWASP list for LLM applications</a></td></tr>
+</tbody></table>
+
+<h2>Give it 90 days, then check against a public map</h2>
+<p>"Learn AI engineering" has no end. A plan with a thing to show at day 30, 60 and 90 does. This one starts from the companion app in <code>project/</code>. Change it to fit your hours.</p>
+<table><thead><tr><th>Days</th><th>Do</th><th>Show at the end</th></tr></thead><tbody>
+<tr><td><b>1 to 30: understand and protect</b></td><td>Run the companion app, its tests and its evals. Draw the path of one message. Ask other people for new cases, starting with the worst harms, and fix those before anything else.</td><td>A diagram, a data map and a first eval report with a baseline</td></tr>
+<tr><td><b>31 to 60: make it dependable</b></td><td>Connect a real model and run the evals again. Add a login, a rate limit and a real embedding model, each with a test. Make CI fail when an eval did not run. Break parts on purpose.</td><td>Two failure analyses with tests</td></tr>
+<tr><td><b>61 to 90: show it</b></td><td>Build a small project of your own on a different subject, with invented data. Deploy it. Write one case study. Practise five design questions aloud.</td><td>A live demo, an eval report, a case study</td></tr>
+</tbody></table>
+<p>Your first eval report is half built. <code>python -m evals.run</code> in the companion app already prints passed cases for each group, and lists its known failures. Three things are missing: a range for each score (<code>wilson</code> above), a column for before and after, and a count of cases that did <b>not run</b>. Say in the report which model was used. With the fake provider, the scores describe routing and search, not the quality of a real model's answers.</p>
+<div class="lab" data-lab="career-assess" data-title="Find your next three things to study" data-goal="Rate yourself honestly and pick a direction. Watch how a weak base skill jumps ahead of the topic you wanted."></div>
+<h3>These 19 chapters next to the roadmap.sh AI Engineer roadmap</h3>
+<p>The community <a href="https://roadmap.sh/ai-engineer">AI Engineer roadmap on roadmap.sh</a> is a clickable map of topics, useful as a checklist. This comparison uses its topic list as read in December 2026.</p>
+<table><thead><tr><th>Roadmap area</th><th>Here</th><th>Skipped or thin, and why</th></tr></thead><tbody>
+<tr><td>Introduction, how LLMs work</td><td><a href="#map">Map</a>, <a href="#llms">LLMs</a></td><td>AI versus AGI: no engineering decision depends on it. Repetition penalties: a provider setting you can read about when you need it.</td></tr>
+<tr><td>Prompt and context engineering</td><td><a href="#context">Context</a></td><td>No catalogue of named techniques such as chain of thought. Try any technique against your evals.</td></tr>
+<tr><td>Model types, platforms, fine-tuning, inference</td><td><a href="#llms">LLMs</a>, <a href="#model-apis">APIs</a>, <a href="#own-models">Own models</a></td><td>No tour of each vendor, or of Hugging Face tools and Transformers.js. Lists age fast.</td></tr>
+<tr><td>Embeddings, vector databases, RAG</td><td><a href="#embeddings">Embeddings</a>, <a href="#rag">RAG</a></td><td>No tutorial for each database, LlamaIndex, Haystack or RAGFlow. Learn the mechanism, then any one tool.</td></tr>
+<tr><td>Agents and MCP</td><td><a href="#agents">Agents</a></td><td>You write the loop yourself and build a small MCP server. SDKs are compared in one table, not taught one by one.</td></tr>
+<tr><td>Safety and ethics</td><td><a href="#safety">Safety</a>, <a href="#privacy">Privacy</a></td><td>Bias and fairness get little space. That is a real gap: study it before building anything that judges people. Hosted moderation APIs and end-user ids are not taught.</td></tr>
+<tr><td>Observability and evals</td><td><a href="#evals">Evals</a>, <a href="#operate">Operate</a>, <a href="#project">Project</a></td><td>No product tour of tracing or eval tools.</td></tr>
+<tr><td>Multimodal</td><td><a href="#multimodal">Images, voice, documents</a></td><td>Image generation and video understanding get a few paragraphs each, enough to know the traps. The companion app is text only.</td></tr>
+<tr><td>AI coding tools</td><td>Not covered</td><td>Useful daily, but a different skill from building AI products. Learn one, and review what it writes.</td></tr>
+</tbody></table>
+<p>The other way round, that topic list has little or nothing on async Python, timeouts and fallbacks, load, or CI and deployment. This course gives them whole chapters (<a href="#python-async">2</a>, <a href="#reliability">13</a>, <a href="#scale">14</a>, <a href="#operate">15</a>), because that is where working demos become working products. Classic machine learning, recommendation systems and anomaly detection get little room in this course.</p>
+<h3>Common mistakes</h3>
+<ul>
+<li>Publishing a score with no case count, no range and no list of what fails.</li>
+<li>Copying work code or data into a portfolio.</li>
+<li>Claiming work you did not do, or a fix you did not test. One follow-up question finds it.</li>
+<li>Studying for months with nothing to show. Publish something small and improve it.</li>
+</ul>
+<div class="try"><h3>Try it: 15 minutes, aloud</h3><p>Design a system that summarises 3,000 support calls each night for team leads. Use the seven moves, and record yourself.</p>
+<details><summary>Show one solution</summary><p>Harm: a summary invents a promise the agent never made, or exposes personal details. Success: key facts correct against a labelled sample, all calls done before morning. Size: 3,000 calls, one job at night, so use a batch or a simple queue; streaming and fast responses do not matter. Design: speech to text, remove personal details you do not need, one model call with a fixed schema, check that quoted promises appear in the transcript. Failure: a job dies halfway, so record each call as done and restart safely. Quality: a person checks a weekly sample. Trade-off: no live help during the call.</p></details></div>

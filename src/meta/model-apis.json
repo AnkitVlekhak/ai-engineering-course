@@ -1,0 +1,264 @@
+{
+ "promise": "A model call is one HTTP request, and most of what goes wrong with it arrives looking like success. Learn to read the whole response, know what each call costs, and put one tested layer between your app and every provider.",
+ "minutes": 60,
+ "prereqs": [
+  "python-async",
+  "llms"
+ ],
+ "outcomes": [
+  "Make a model call over plain HTTP and explain each field of the request and the response",
+  "Explain why the API is stateless and what that does to memory, cost and fallbacks",
+  "Translate between Chat Completions, Responses and Anthropic Messages, and judge what an OpenAI-compatible provider really promises",
+  "Check the stop reason before using any reply, and handle truncation, refusals and empty answers",
+  "Get typed, validated data from a model with a JSON schema and Pydantic, and choose the right repair when it fails",
+  "Estimate cost and waiting time from token counts, and build a provider adapter with a fake provider for tests"
+ ],
+ "quiz": [
+  {
+   "q": "Users report answers that end in the middle of a sentence. Your logs show HTTP 200 for every call and no exceptions. What do you look at first?",
+   "options": [
+    "The network timeout on your HTTP client, because slow reads cut streams short",
+    "The temperature setting, because random sampling can end an answer early",
+    "The stop reason in each response, because a token limit ends a reply with 200",
+    "The system prompt, because it may tell the model to write short answers"
+   ],
+   "answer": 2,
+   "why": "Reaching the output limit is reported in finish_reason or stop_reason, not as an error, so the call looks successful. A timeout is tempting, but it raises an exception that your logs would show."
+  },
+  {
+   "q": "On turn 2 a chatbot no longer knows the name the user gave on turn 1. Both calls succeeded. What is the most likely cause?",
+   "options": [
+    "The app sent only the new message, and the API keeps nothing between requests",
+    "The provider's session expired between the two calls and has to be renewed",
+    "The model's context window was too small to hold two short messages",
+    "The second request was routed to a different server with no shared cache"
+   ],
+   "answer": 0,
+   "why": "The API is stateless: the model sees only what is in the current request, so the app must send the history again. There is no session to expire, and which server answers does not matter for exactly this reason."
+  },
+  {
+   "q": "You use JSON mode to extract invoice items. A reply parses fine, but one tax class is \"R\" where your code expects standard, reduced or zero. What is the right fix?",
+   "options": [
+    "Map every unknown tax class to standard so the rest of the pipeline can continue",
+    "Add a regular expression that rewrites common short forms before parsing",
+    "Lower the temperature to zero so the model stops inventing new values",
+    "Validate against a schema with allowed values, and reject or retry on failure"
+   ],
+   "answer": 3,
+   "why": "JSON mode promises valid syntax only. A schema or a Pydantic model with a fixed set of values catches the problem and gives an error you can send back. Defaulting to standard is the dangerous choice: it turns unknown data into data that looks fine."
+  },
+  {
+   "q": "A long invoice makes the model's JSON end halfway, with finish_reason length. A teammate suggests a library that closes open brackets so it parses. What do you say?",
+   "options": [
+    "Good idea, as long as the repaired JSON also passes schema validation afterwards",
+    "No: it would pass with rows missing. Raise the token limit and call again",
+    "Good idea, but only if we log a warning each time the repair is used",
+    "No: retry the same request, since truncation is usually a one-time glitch"
+   ],
+   "answer": 1,
+   "why": "A cut reply that is closed neatly can parse and match the schema while silently losing data, so schema validation does not save you. The cause is the limit, so the fix is a higher limit. Retrying with the same limit gives the same cut."
+  },
+  {
+   "q": "Prompt caching is on, but usage shows zero cached tokens on every call. The system prompt begins with \"Current time: ...\" followed by 3,000 tokens of fixed rules. Why?",
+   "options": [
+    "The fixed rules are too long to fit inside one cache entry",
+    "Caching only applies to user messages, never to system text",
+    "The cache matches from the first byte, and the first line changes every call",
+    "Cached tokens are reported one day later in the billing dashboard"
+   ],
+   "answer": 2,
+   "why": "Caching matches a prefix. A value that changes at the very top makes everything after it new. Move the time to the end of the prompt. Long stable text is exactly what caching is for, so length is not the problem."
+  },
+  {
+   "q": "To cut cost, you point your OpenAI client at another provider's OpenAI-compatible base URL. The first test call works. What must happen before this ships?",
+   "options": [
+    "Run your evals on the new model and check which request fields it rejects",
+    "Nothing more: compatible means the same request gives the same result",
+    "Copy your prompt cache to the new provider so costs stay low on day one",
+    "Rewrite all prompts in the new provider's own message format first"
+   ],
+   "answer": 0,
+   "why": "Compatible describes the JSON envelope. Behind it is a different model with different answers, refusals and unsupported fields, so quality must be measured again. No rewrite is needed, which is the point of the shared format."
+  },
+  {
+   "q": "Your provider returns 429 with a message that the account's monthly spending limit is reached. Your code retries 429 with a growing delay. What happens, and what should it do?",
+   "options": [
+    "The delay will clear it within a minute, so the current code is already right",
+    "It should retry faster, because spending limits reset on the next request",
+    "It should switch to a 500 handler, since the provider is at fault here",
+    "Retries cannot help until someone acts. Fail over, and alert a human"
+   ],
+   "answer": 3,
+   "why": "There are two kinds of 429. A rate limit clears with time; a spending limit lasts until someone raises it, so retries only add load and delay the fallback. Read the error body to tell them apart."
+  },
+  {
+   "q": "You need summaries of 40,000 past support chats for an internal report due next week. Which way of calling the model fits best?",
+   "options": [
+    "Normal calls in a loop at full speed, to finish as early as possible",
+    "The Batch API with a custom_id per chat, at half price, results within a day",
+    "Streaming calls, so that each summary starts to arrive without delay",
+    "A local model on a laptop, because the token price is then zero"
+   ],
+   "answer": 1,
+   "why": "Nobody is waiting on screen, so the half-price batch route fits, and custom_id matches results that return in any order. A fast loop pays double and fights rate limits. A laptop model has no token price but may take weeks and needs its own quality check."
+  }
+ ],
+ "cards": [
+  {
+   "term": "Stateless API",
+   "def": "The provider keeps nothing between requests unless you use a storage feature. Your app sends the whole conversation again on every turn, and pays for it again."
+  },
+  {
+   "term": "Message role",
+   "def": "A label on each message that says who is speaking: system or developer (your rules), user, assistant (the model), or tool (a function result)."
+  },
+  {
+   "term": "Chat Completions",
+   "def": "OpenAI's older request format: a list of messages in, one message out. Still supported, and the shape most other providers copy."
+  },
+  {
+   "term": "Responses API",
+   "def": "OpenAI's newer format, recommended for new projects. It returns a list of typed items and stores responses by default unless you pass store=False."
+  },
+  {
+   "term": "Base URL",
+   "def": "The address a client sends requests to. Changing it points the same code at another OpenAI-compatible provider, a gateway, or a local model."
+  },
+  {
+   "term": "Stop reason (finish reason)",
+   "def": "The field that says why generation ended: finished, hit the token limit, declined, or wants a tool. Read it before you use the text."
+  },
+  {
+   "term": "Output truncation",
+   "def": "The reply was cut because it reached the output token limit. It arrives with HTTP 200, so only the stop reason tells you."
+  },
+  {
+   "term": "Refusal",
+   "def": "The model declines to answer. It arrives as a normal response, sometimes in its own field, and may be billed. Show safe text of your own; do not retry in a loop."
+  },
+  {
+   "term": "JSON mode",
+   "def": "A setting that makes a finished reply valid JSON. It does not promise your fields or types."
+  },
+  {
+   "term": "Structured outputs",
+   "def": "You send a JSON schema and the provider only lets the model produce text that follows it. Shape is enforced; facts are not."
+  },
+  {
+   "term": "Pydantic model",
+   "def": "A Python class with typed fields. It can print a JSON schema to send and check a reply against it, with clear errors."
+  },
+  {
+   "term": "Prompt caching",
+   "def": "The provider reuses its work on the start of a prompt it has seen before and bills those input tokens at a lower price. It needs an identical prefix, and some models charge extra to store it."
+  },
+  {
+   "term": "Batch API",
+   "def": "Send many requests at once and collect results within 24 hours, at half price. For work nobody is waiting for."
+  },
+  {
+   "term": "Provider adapter",
+   "def": "One small layer your app calls. It hides each provider's dialect and returns one shape: text, stop reason, token counts and provider. A fake version makes tests free."
+  }
+ ],
+ "links": [
+  {
+   "title": "OpenAI: Migrate to the Responses API",
+   "url": "https://developers.openai.com/api/docs/guides/migrate-to-responses",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "The official side-by-side of Chat Completions and Responses, including what is stored by default. Read it before you choose a format for new code."
+  },
+  {
+   "title": "Anthropic: Using the Messages API",
+   "url": "https://platform.claude.com/docs/en/build-with-claude/working-with-messages",
+   "type": "docs",
+   "level": "beginner",
+   "why": "Shows a basic request, the full response JSON and multi-turn conversations. A clear second example of the same ideas in another dialect."
+  },
+  {
+   "title": "Anthropic: Handling stop reasons",
+   "url": "https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "Lists every stop reason with what to do about each, including truncation, refusals and empty replies. Read it when you write the code that checks a response."
+  },
+  {
+   "title": "OpenAI: Structured outputs",
+   "url": "https://developers.openai.com/api/docs/guides/structured-outputs",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "Explains schema-constrained output, how it differs from JSON mode, the schema rules, and how refusals and incomplete responses appear."
+  },
+  {
+   "title": "Anthropic: Structured outputs",
+   "url": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "The same feature in the Messages API, with an honest list of what the schema does not enforce. Useful for the 'check it anyway' habit."
+  },
+  {
+   "title": "Pydantic: JSON Schema",
+   "url": "https://pydantic.dev/docs/validation/latest/concepts/json_schema/",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "How a Pydantic model becomes a JSON schema with model_json_schema. Read it when your schema needs more than plain fields."
+  },
+  {
+   "title": "Instructor: structured outputs with Pydantic",
+   "url": "https://python.useinstructor.com/",
+   "type": "tool",
+   "level": "intermediate",
+   "why": "A well-known library that sends a Pydantic schema, validates the reply and retries with the error across many providers. Try it once you understand what it does for you."
+  },
+  {
+   "title": "OpenAI: Prompt caching",
+   "url": "https://developers.openai.com/api/docs/guides/prompt-caching",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "How automatic prefix caching works and where cached tokens show up in usage. Read it before you reorder a long prompt."
+  },
+  {
+   "title": "Anthropic: Prompt caching",
+   "url": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+   "type": "docs",
+   "level": "advanced",
+   "why": "Cache breakpoints, lifetimes, minimum sizes and prices in detail. The clearest description of why one changed byte loses the discount."
+  },
+  {
+   "title": "OpenAI: Error codes",
+   "url": "https://developers.openai.com/api/docs/guides/error-codes",
+   "type": "docs",
+   "level": "beginner",
+   "why": "Each status code with its cause and fix, including the two kinds of 429. Keep it open when you write error handling."
+  },
+  {
+   "title": "Groq: OpenAI compatibility",
+   "url": "https://console.groq.com/docs/openai",
+   "type": "docs",
+   "level": "beginner",
+   "why": "A short, honest list of which OpenAI fields are not supported. A good model of what 'mostly compatible' means in practice."
+  },
+  {
+   "title": "Groq: Deprecations",
+   "url": "https://console.groq.com/docs/deprecations",
+   "type": "docs",
+   "level": "beginner",
+   "why": "The shutdown dates for retired models. Check a page like this for every provider you depend on."
+  },
+  {
+   "title": "Ollama: OpenAI compatibility",
+   "url": "https://docs.ollama.com/api/openai-compatibility",
+   "type": "docs",
+   "level": "beginner",
+   "why": "How to point the OpenAI client at a model on your own machine, and what is missing. Handy for trying this chapter's code without paying."
+  },
+  {
+   "title": "ChatGPT Prompt Engineering for Developers (DeepLearning.AI)",
+   "url": "https://www.deeplearning.ai/courses/chatgpt-prompt-eng",
+   "type": "course",
+   "level": "beginner",
+   "why": "A free video course of under two hours by Isa Fulford and Andrew Ng where you call a model from Python in notebooks. The model names are old, but it is a gentle first piece of hands-on practice."
+  }
+ ]
+}

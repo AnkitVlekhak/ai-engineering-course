@@ -1,0 +1,135 @@
+{
+ "promise": "People type things into a chatbot that they tell nobody else. Learn to know where every copy goes, to make consent and deletion real in code, and to stop one user from reading another user's data.",
+ "minutes": 60,
+ "prereqs": ["model-apis", "safety"],
+ "outcomes": [
+  "Recognise health and personal data in messages, answers, file names, embeddings and logs",
+  "Build a data map by reading code, and use it to answer where one person's text is stored and sent",
+  "Enforce consent and purpose limits with a gate that is checked before anything is read, sent or stored",
+  "Place redaction before text leaves your servers, and explain what redaction cannot do",
+  "Delete a user from every store, and prove it with a canary test that covers logs, traces, caches and vector indexes",
+  "Find and fix missing ownership checks, glued SQL, proxy rate-limit mistakes, unlimited request bodies and SSRF"
+ ],
+ "quiz": [
+  {
+   "q": "A user says no to research use of their chats. The web app respects this, but a weekly export written by another team still sends their chats to a research agency. What is the right repair?",
+   "options": [
+    "Remind the other team by email whenever a user changes the setting",
+    "Add a line to the privacy policy that explains how long the change takes",
+    "Check consent in the one server function that every reader of chats must use",
+    "Ask the agency to delete the chats of such users at the end of the year"
+   ],
+   "answer": 2,
+   "why": "Consent only counts where code checks it, before any read or send. A check in the shared function covers this export and the next one. Email reminders are tempting, but they depend on people never forgetting, so nothing is enforced."
+  },
+  {
+   "q": "A teammate wants to send user messages to a hosted translation service, remove names and numbers from the translation, and then call a hosted model for the answer. What do you say?",
+   "options": [
+    "The translation call is itself an outside copy of the full text, so redact on our own servers first",
+    "It is fine as long as both vendors promise not to train on API data",
+    "It is fine because the model that answers never sees the names",
+    "Use the same vendor for both calls so that only one company is involved"
+   ],
+   "answer": 0,
+   "why": "The translation service receives the raw text, so the full text still leaves your systems, just as it would with no redaction at all. A no-training promise is tempting but says nothing about retention: the text may still sit in the vendor's logs for weeks."
+  },
+  {
+   "q": "Your delete-account endpoint returns success and reports rows removed from five stores. How do you find out whether the user's text is really gone?",
+   "options": [
+    "Check that the five row counts are all greater than zero",
+    "Read the delete function again and confirm it lists every table",
+    "Ask each engineer whether their feature stores any user text",
+    "Send in a unique string, delete the user, then search every store for it"
+   ],
+   "answer": 3,
+   "why": "A canary search looks at the system from outside, so it finds stores the delete function does not know about. Re-reading the delete function only checks the list against itself; the forgotten store is, by definition, not on it."
+  },
+  {
+   "q": "A vendor's API page says customer data is not used to train models. Your product manager concludes that the vendor keeps nothing. What is the accurate reply?",
+   "options": [
+    "Correct: without training there is no reason to keep the data",
+    "Training and retention are separate terms, so look up how long inputs are kept",
+    "Wrong: every vendor trains on API data unless you pay for an enterprise plan",
+    "It does not matter, because redaction already removed everything personal"
+   ],
+   "answer": 1,
+   "why": "Providers commonly keep inputs and outputs for a period, often up to 30 days, for abuse monitoring even when they never train on them. The redaction answer is tempting, but redacted health text tied to an account is still personal data."
+  },
+  {
+   "q": "An endpoint GET /api/invoices/{id} requires a valid session. Invoice ids are long random strings (UUIDs). A reviewer says it is safe because ids cannot be guessed. What is missing?",
+   "options": [
+    "Nothing: an unguessable id is as good as a password",
+    "A rate limit, so that guessing ids takes too long",
+    "An owner filter in the query, because ids leak through links, logs and screenshots",
+    "A longer id, so that guessing is even less likely"
+   ],
+   "answer": 2,
+   "why": "An id names a thing; it does not prove the caller owns it. Random ids stop counting attacks, which makes the rate limit and the longer id feel sufficient, but one leaked id opens that invoice to any logged-in user unless the query also filters on the owner."
+  },
+  {
+   "q": "After moving behind a load balancer (a kind of reverse proxy), users see 'too many requests' on the search page although they searched once. Limits are counted per client IP address. What is the most likely cause?",
+   "options": [
+    "The server sees the load balancer's address for everyone, so all users share one bucket",
+    "The load balancer sends each request twice to different servers",
+    "Users are sharing accounts and passwords with each other",
+    "The rate limit window is too long for a busy search page"
+   ],
+   "answer": 0,
+   "why": "Behind a proxy the direct peer is always the proxy. Unless the app is told to trust that proxy and read X-Forwarded-For from it, every caller looks the same. Shortening the window is tempting but only hides the problem: one noisy caller can still block everybody."
+  },
+  {
+   "q": "A list of 300 real customers was committed to a private repo to test an import, and deleted in the next commit. What is the correct view of the situation?",
+   "options": [
+    "It is resolved: the file is no longer in the repository",
+    "It is acceptable: the repository is private, so no outsider can ever see the file",
+    "Rotate the file by committing a corrected version on top",
+    "It is still in history and every clone, so plan a rewrite with the data owner"
+   ],
+   "answer": 3,
+   "why": "Deleting a file only removes it from the latest snapshot. Every earlier commit, clone and fork still holds it. 'Private' is tempting but every teammate, CI system and future contractor with access can read it, and a person's details cannot be rotated the way a key can."
+  },
+  {
+   "q": "An engineer needs to debug bad answers and proposes logging every full prompt and answer in production. What is the best counter-proposal?",
+   "options": [
+    "Agree, but restrict the log files to senior engineers only",
+    "Log ids, sizes, timings and guard results, and reproduce bugs with invented data",
+    "Agree, but compress and encrypt the log files on disk",
+    "Refuse all logging, since any log line could be personal data"
+   ],
+   "answer": 1,
+   "why": "Logs are hard to delete per user and are read by many people and tools, so the safe design keeps message text out and logs what you need to find the failing step. Encryption on disk is tempting, yet everyone who debugs still reads the plain text, and the deletion problem is unchanged."
+  }
+ ],
+ "cards": [
+  {"term": "Personal data", "def": "Any information about a person who can be identified from it, alone or combined with other information. In a chatbot with accounts, assume every message and answer is personal data."},
+  {"term": "Quasi-identifier", "def": "A detail that does not name a person but identifies them in combination with others, such as age, town and job."},
+  {"term": "Pseudonymisation", "def": "Replacing a name with an id while keeping a table that maps the id back. It lowers risk, but the data is still personal data."},
+  {"term": "Data map", "def": "A table with one row for every place personal text is stored or sent: what it holds, why, for how long, and how it is deleted."},
+  {"term": "Consent (enforced)", "def": "A recorded yes for one named purpose that the server checks before it reads, sends or stores the data. No record means no."},
+  {"term": "Purpose limitation", "def": "Data given for one purpose may not be used for another without a new yes. Chats collected to answer questions are not automatically eval or training data."},
+  {"term": "Data minimisation", "def": "Collect, send and keep the least data that does the job. Data you never sent to a vendor cannot leak from that vendor."},
+  {"term": "Redaction", "def": "Replacing identifiers such as phone numbers with placeholders before text is sent or stored. It must run on your own servers first, and it always misses some things."},
+  {"term": "Retention", "def": "How long a store keeps data before it is removed. Every store needs a number, including logs, caches, backups and vendor copies."},
+  {"term": "Canary test", "def": "Write a unique string as a test user, delete that user, then search every store for the string. It finds the stores your delete code forgot."},
+  {"term": "Authentication and authorisation", "def": "Authentication proves who the caller is. Authorisation decides whether that person may do this action to this thing. Passing the first says nothing about the second."},
+  {"term": "IDOR", "def": "Insecure direct object reference: the server uses an id from the request without checking who owns the thing it names. Fix it by putting the owner in the query."},
+  {"term": "SQL injection", "def": "User text becomes part of a database command because the command was built by joining strings. Placeholders send the values separately, so they cannot become commands."},
+  {"term": "SSRF", "def": "Server-side request forgery: an attacker makes your server fetch an address only your server can reach, such as an internal service or the cloud metadata address."}
+ ],
+ "links": [
+  {"title": "The Digital Personal Data Protection Act, 2023 (official text)", "url": "https://www.meity.gov.in/static/uploads/2024/06/2bf1f0e9f04e6fb4f8fef35e82c42aa5.pdf", "type": "docs", "level": "intermediate", "why": "The 21-page Act from the Ministry of Electronics and IT. Read sections 2, 6, 8, 9 and 12 after this chapter to see the exact words behind consent, erasure and breach duties."},
+  {"title": "DPDP Rules, 2025 notified (Press Information Bureau note)", "url": "https://static.pib.gov.in/WriteReadData/specificdocs/documents/2025/nov/doc20251117695301.pdf", "type": "docs", "level": "beginner", "why": "The government's plain-language summary of the Rules: the phased start, penalties and user rights. Start here before any law-firm commentary. The chapter links a later page with the current start dates."},
+  {"title": "GDPR Article 5: principles relating to processing of personal data", "url": "https://gdpr-info.eu/art-5-gdpr/", "type": "docs", "level": "beginner", "why": "One short article that names purpose limitation, data minimisation and storage limitation. These ideas appear in almost every privacy law, so learn them once here."},
+  {"title": "OpenAI: data controls in the OpenAI platform", "url": "https://developers.openai.com/api/docs/guides/your-data", "type": "docs", "level": "intermediate", "why": "The official statement on training, 30-day abuse monitoring logs, zero data retention and which endpoints store state. Re-read it before every launch because it changes."},
+  {"title": "Anthropic: how long do you store my organization's data?", "url": "https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data", "type": "docs", "level": "intermediate", "why": "The official retention page for commercial and API use, including the exceptions that keep data longer. Use it to fill the retention column of your data map."},
+  {"title": "Groq: your data in GroqCloud", "url": "https://console.groq.com/docs/your-data", "type": "docs", "level": "intermediate", "why": "Explains default retention, the cases where requests are logged for up to 30 days, and how to switch on zero data retention yourself."},
+  {"title": "LangSmith: prevent logging of sensitive data in traces", "url": "https://docs.langchain.com/langsmith/mask-inputs-outputs", "type": "docs", "level": "intermediate", "why": "Shows the environment variables and the anonymizer that stop prompts and answers being sent to the tracing service. Read it before you set a tracing key in production."},
+  {"title": "Presidio: open-source detection and anonymisation of personal data", "url": "https://presidio.dataprivacystack.org/", "type": "tool", "level": "intermediate", "why": "A local redaction toolkit that combines patterns and language models. Its front page states plainly that it cannot guarantee finding everything, which is the right expectation."},
+  {"title": "OWASP API Security Top 10: broken object level authorization", "url": "https://api-security.owasp.org/editions/2023/en/0xa1-broken-object-level-authorization", "type": "docs", "level": "beginner", "why": "The first risk in the API list, with attack scenarios and a short prevention list. It is the formal name for the IDOR bug in this chapter."},
+  {"title": "PortSwigger Web Security Academy: insecure direct object references", "url": "https://portswigger.net/web-security/access-control/idor", "type": "course", "level": "beginner", "why": "Free training with worked examples of IDOR, and links to hands-on access control labs where you attack a practice site. Do one lab to feel how easy the bug is to exploit."},
+  {"title": "Running an SQL injection attack (Computerphile)", "url": "https://www.youtube.com/watch?v=ciNHn38EyRc", "type": "video", "level": "beginner", "why": "A short video that performs a real injection step by step on a practice site. Watch it if the glued-SQL example felt abstract."},
+  {"title": "OWASP: server-side request forgery prevention cheat sheet", "url": "https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html", "type": "docs", "level": "advanced", "why": "The full list of defences, including redirects, address normalisation and DNS rebinding, which the short function in this chapter leaves out. Read it before building any feature that fetches a URL."},
+  {"title": "OWASP: logging cheat sheet", "url": "https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html", "type": "docs", "level": "intermediate", "why": "Lists what should never be written to a log, including health data, tokens and passwords, and what to record instead."},
+  {"title": "GitHub: removing sensitive data from a repository", "url": "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository", "type": "docs", "level": "advanced", "why": "The official procedure for rewriting history with git-filter-repo, with honest notes on what it cannot reach: forks, clones and cached views. Read it before you need it."}
+ ]
+}

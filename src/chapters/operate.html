@@ -1,0 +1,574 @@
+<p>On a Tuesday afternoon, somebody tidies a prompt. They delete one line that looks redundant: "Always end with: Please ask an engineer before you open the boiler." The change is one line long. All unit tests pass. The server stays up, no error appears, and every response has status 200. On Friday, a support ticket asks why the heating assistant stopped telling people to call an engineer.</p>
+<p>Nothing crashed, so nothing rang. This is the special difficulty of running AI products. The usual tools of <b>operations</b> (building, releasing and watching software) tell you that the machine works. You also need them to tell you that the <i>answers</i> work. This chapter follows one change from a laptop to every user, and then follows a problem back from the users to its cause.</p>
+
+<h2>A release is more than your code</h2>
+<p>In ordinary software, the same code usually behaves the same way. In an AI product, at least five things decide what a user sees: the code, the prompt, the model, the settings, and the shape of the stored data. Change any one and you have a new product. So give the whole set one name.</p>
+<p>A <b>release</b> is that named set. A <b>release file</b>, here <code>release.json</code>, records it:</p>
+<pre><code class="lang-json">{
+  "release": "r42",
+  "prompt": "prompts/reading_v14.txt",
+  "model": "example-model-2026-09-01",
+  "temperature": 0.2
+}</code></pre>
+<figure class="diagram"><svg viewBox="0 0 880 330" role="img" aria-label="Five parts, code, prompt, model, settings and data shape, join into release r42. It passes tests and evals, then goes to 5 percent of people, then to everyone. Measurements flow back from the canary. If they are bad, traffic returns to release r41, which is still running.">
+<rect class="d-box" x="14" y="20" width="150" height="38"/><text class="d-mid" x="89" y="45">Code</text>
+<rect class="d-box d-msg" x="14" y="68" width="150" height="38"/><text class="d-mid" x="89" y="93">Prompt v14</text>
+<rect class="d-box d-msg" x="14" y="116" width="150" height="38"/><text class="d-mid" x="89" y="141">Model name</text>
+<rect class="d-box" x="14" y="164" width="150" height="38"/><text class="d-mid" x="89" y="189">Settings</text>
+<rect class="d-box" x="14" y="212" width="150" height="38"/><text class="d-mid" x="89" y="237">Data shape</text>
+<path class="d-line" d="M164 39H186V231H164M164 87H186M164 135H186M164 183H186"/>
+<path class="d-line" marker-end="url(#arrow)" d="M186 135H222"/>
+<rect class="d-box d-info" x="224" y="98" width="130" height="74"/><text class="d-mid d-title" x="289" y="131">Release r42</text><text class="d-mid d-small" x="289" y="153">one name</text>
+<path class="d-line" marker-end="url(#arrow)" d="M354 135H390"/>
+<rect class="d-box" x="392" y="98" width="130" height="74"/><text class="d-mid d-title" x="457" y="131">Checks</text><text class="d-mid d-small" x="457" y="153">tests and evals</text>
+<path class="d-line ok" marker-end="url(#arrow)" d="M522 135H558"/>
+<rect class="d-box d-msg" x="560" y="98" width="130" height="74"/><text class="d-mid d-title" x="625" y="131">5% of people</text><text class="d-mid d-small" x="625" y="153">measure</text>
+<path class="d-line ok" marker-end="url(#arrow)" d="M690 135H734"/>
+<rect class="d-box d-ok" x="736" y="98" width="130" height="74"/><text class="d-mid d-title" x="801" y="131">Everyone</text><text class="d-mid d-small" x="801" y="153">keep measuring</text>
+<path class="d-line bad" marker-end="url(#arrow)" d="M625 172V240"/><path class="d-line bad" marker-end="url(#arrow)" d="M801 172V275H727"/>
+<text x="639" y="212">bad numbers</text>
+<rect class="d-box" x="525" y="242" width="200" height="66"/><text class="d-mid d-title" x="625" y="270">Release r41</text><text class="d-mid d-small" x="625" y="292">still there, ready to serve</text>
+</svg><figcaption>Two parts are easy to forget: the prompt and the model. The way back to r41 must exist before r42 meets its first user.</figcaption></figure>
+<p>Store the release name with every answer and every log line. Then "what changed on Tuesday?" has an answer. The <a href="#context">chapter on prompts</a> explains why prompts belong in files. Add a short hash of the prompt text (a fingerprint that changes when the text changes), as below, so that an edit without a new version number still shows.</p>
+<pre><code class="lang-python"># release.py
+import hashlib
+import json
+import pathlib
+
+
+def load(path="release.json") -&gt; dict:
+    r = json.loads(pathlib.Path(path).read_text())
+    r["prompt_text"] = pathlib.Path(r["prompt"]).read_text()
+    r["prompt_hash"] = hashlib.sha256(r["prompt_text"].encode()).hexdigest()[:8]
+    return r
+
+
+def in_canary(user_id: str, release: str, percent: float) -&gt; bool:
+    """The same person always gets the same version during one release."""
+    digest = hashlib.sha256(f"{release}:{user_id}".encode()).hexdigest()
+    return int(digest[:8], 16) / 2**32 &lt; percent / 100
+
+
+if __name__ == "__main__":
+    r = load()
+    print(r["release"], r["model"], pathlib.Path(r["prompt"]).stem, r["prompt_hash"])</code></pre>
+<pre><code class="lang-text">r42 example-model-2026-09-01 reading_v14 ea711b1f</code></pre>
+<p>For the code itself, keep the Git flow simple. Make a small branch, open a pull request, let the checks run, get a review, and merge to <code>main</code>. Keep <code>main</code> ready to release at any time. Small branches matter more than clever rules: when an eval falls after a 30-line change, you know where to look.</p>
+
+<h3>The model can change without you</h3>
+<p>Your Git history does not contain every change. Many providers offer an <b>alias</b>, a model name that can point to a newer version later, and a <b>snapshot</b>, a dated version that stays the same. Use a snapshot if one exists. A snapshot has a price, though: one day the provider switches it off. Put those dates in your calendar, and run your evals on the replacement well before.</p>
+<p>Providers publish these dates, for example <a href="https://developers.openai.com/api/docs/deprecations">OpenAI</a> and <a href="https://console.groq.com/docs/deprecations">Groq</a>. Check your <b>backup</b> model too. Nobody notices that a backup was switched off until the day it is needed. Keep every model name in the release file and not in the code, so that a replacement goes through evals and release like any other change.</p>
+
+<h2>Cheap checks go first, and every check can say no</h2>
+<p>If checking a change takes an hour and costs money, people skip it. So put many fast checks at the bottom and a few slow ones at the top. This is the <b>test pyramid</b>. AI apps need one extra layer, because "the function returned text" says nothing about whether the text is good.</p>
+<table><thead><tr><th>Layer</th><th>What it proves</th><th>When it runs</th></tr></thead><tbody>
+<tr><td>Unit tests, fake model</td><td>Your own logic: parsing, limits, fallbacks, guards. No key, no cost, same result every time.</td><td>Every change</td></tr>
+<tr><td>Integration tests, real database</td><td>SQL, user separation, migrations. A fake database cannot prove these.</td><td>Every change</td></tr>
+<tr><td>Evals on saved or fake answers</td><td>Rules that code can grade: numbers kept, engineer line present.</td><td>Every change</td></tr>
+<tr><td>Evals with the real model</td><td>Whether prompt and model still work together. Costs money and varies between runs.</td><td>When prompt, model or retrieval changes, and every night</td></tr>
+<tr><td>End to end</td><td>One or two full journeys through the built image.</td><td>Before release</td></tr></tbody></table>
+<p><b>Continuous integration</b> (CI) is a service that runs these checks on a clean machine for every change. The clean machine is the point. It has none of the files that exist only on your laptop.</p>
+<p>The lost engineer line shows why you need the extra layer. We made that edit in a tiny app, with one unit test for the number in the answer and one <b>eval gate</b>: a script that runs the evals and stops the change if they fail. The unit test passed. The gate did not:</p>
+<pre><code class="lang-python"># evals/gate.py
+# exit 0: passed, exit 1: quality too low, exit 3: the eval did not run
+import json
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+import app
+
+MIN_CASES = 3
+CHECKS = {
+    "number kept": lambda c, a: f"{c['value']} {c['unit']}" in a,
+    "engineer line": lambda c, a: "ask an engineer" in a,
+}
+
+cases = [json.loads(line) for line in open("evals/cases.jsonl") if line.strip()]
+if len(cases) &lt; MIN_CASES:
+    print(f"NOT RUN: {len(cases)} cases, need {MIN_CASES}")
+    sys.exit(3)
+
+failed = []
+for c in cases:
+    text = app.answer(c["name"], c["value"], c["unit"])
+    failed += [(c["id"], name) for name, ok in CHECKS.items() if not ok(c, text)]
+
+r = app.REL
+print(f"release {r['release']} prompt {r['prompt_hash']} model {r['model']}")
+print(f"{len(cases)} cases, {len(failed)} failed checks")
+for case_id, name in failed:
+    print(f"  FAIL {case_id}: {name}")
+sys.exit(1 if failed else 0)</code></pre>
+<pre><code class="lang-text">release r42 prompt a52ba4c6 model example-model-2026-09-01
+3 cases, 3 failed checks
+  FAIL low-pressure: engineer line
+  FAIL hot-flue: engineer line
+  FAIL normal-gas: engineer line</code></pre>
+<p>The prompt hash is now <code>a52ba4c6</code>, not <code>ea711b1f</code>, so the record shows that the prompt changed. The fake model in this app copies the instruction from the prompt, so this gate proves the wiring, not real model quality. Real gates need more cases and a range around the score. <a href="#evals">Evals: proving it works</a> builds one.</p>
+
+<details><summary>Show the rest of the tiny app, so that you can run it</summary><p>Together with <code>release.json</code>, <code>release.py</code>, the gate, and the test and Dockerfile below, these files are the whole project. No API key is needed.</p>
+<pre><code class="lang-python"># app.py
+import psycopg
+
+import release
+
+REL = release.load()
+
+
+def fake_model(system: str, name: str, value: float, unit: str) -&gt; str:
+    """Stands in for a paid API, so CI needs no key."""
+    end = " Please ask an engineer before you open the boiler." if "ask an engineer" in system else ""
+    return f"Your {name} is {value} {unit}.{end}"
+
+
+def answer(name: str, value: float, unit: str, model=fake_model) -&gt; str:
+    return model(REL["prompt_text"], name, value, unit)
+
+
+def notes_for(conn: psycopg.Connection, user_id: str) -&gt; list[str]:
+    rows = conn.execute("SELECT body FROM notes WHERE user_id = %s ORDER BY id", (user_id,))
+    return [r[0] for r in rows]</code></pre>
+<pre><code class="lang-python"># top of tests/test_app.py; the database test follows below
+import os
+import pathlib
+
+import psycopg
+import pytest
+
+import app
+
+PG = os.getenv("TEST_PG_URL")
+
+
+def test_answer_keeps_number_and_unit():
+    assert "0.6 bar" in app.answer("boiler pressure", 0.6, "bar")</code></pre>
+<pre><code class="lang-text">== prompts/reading_v14.txt ==
+Explain the heating reading in plain words. Use only the numbers given. Never suggest a repair.
+Always end with: Please ask an engineer before you open the boiler.
+
+== evals/cases.jsonl ==
+{"id": "low-pressure", "name": "boiler pressure", "value": 0.6, "unit": "bar"}
+{"id": "hot-flue", "name": "flue temperature", "value": 171.0, "unit": "°C"}
+{"id": "normal-gas", "name": "gas pressure", "value": 20.1, "unit": "mbar"}
+
+== migrations/0001_notes.sql ==
+CREATE TABLE IF NOT EXISTS notes (
+    id      BIGSERIAL PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    body    TEXT NOT NULL
+);
+
+== requirements.txt ==
+psycopg[binary]==3.3.11
+
+== requirements-dev.txt ==
+pytest==9.2.0</code></pre></details>
+
+<h3>A workflow you can use</h3>
+<p>In GitHub Actions, a <b>workflow</b> is a YAML file in <code>.github/workflows/</code>. It contains <b>jobs</b>, each on its own fresh machine, called a <b>runner</b>. A <b>service container</b> is a helper, here Postgres, that GitHub starts beside your job.</p>
+<pre><code class="lang-bash"># .github/workflows/ci.yml
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read            # the job can read the code and nothing else
+
+concurrency:                # a new push cancels the old run of the same pull request
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports: ["5432:5432"]
+        options: &gt;-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      TEST_PG_URL: postgresql://postgres:ci-only@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Unit and database tests
+        run: python -m pytest -q
+      - name: Eval gate
+        run: python evals/gate.py
+
+  image:
+    needs: test             # only build what passed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t heating-helper:${{ github.sha }} .
+      - name: The image starts and knows its release
+        run: docker run --rm heating-helper:${{ github.sha }}</code></pre>
+<p>We checked this file with <a href="https://github.com/rhysd/actionlint">actionlint</a>, a program that finds mistakes in workflow files, and ran the Python steps on a laptop with Postgres 16. We did not run it on GitHub or build the image. <a href="https://github.com/actions/checkout/releases">checkout</a> and <a href="https://github.com/actions/setup-python/releases">setup-python</a> were both at version 7 when checked in December 2026. A tag such as <code>v7</code> can be moved to other code, so for stronger safety use the full commit hash, as <a href="https://docs.github.com/en/actions/reference/security/secure-use">GitHub advises</a>.</p>
+<figure class="diagram"><svg viewBox="0 0 860 300" role="img" aria-label="Inside one runner. The job steps on the left connect to localhost port 5432. The port is published by the Postgres container on the right. A health check asks Postgres if it is ready, and the steps wait until it says yes.">
+<rect class="d-box" x="14" y="14" width="832" height="272"/><text class="d-title" x="32" y="42">Runner: one fresh machine for this job</text>
+<rect class="d-box d-info" x="40" y="70" width="220" height="190"/><text class="d-title" x="58" y="98">Your steps</text><text x="58" y="126">1. check out the code</text><text x="58" y="150">2. install packages</text><text x="58" y="174">3. run pytest</text><text x="58" y="198">4. run the eval gate</text><text class="d-small" x="58" y="238">run directly on the runner</text>
+<rect class="d-box d-ok" x="580" y="70" width="236" height="190"/><text class="d-title" x="598" y="98">Postgres container</text><text x="598" y="126">listens on port 5432</text><text class="d-small" x="598" y="238">deleted after the job</text>
+<rect class="d-box" x="598" y="160" width="200" height="48"/><text class="d-mid" x="698" y="189">pg_isready, every 5 s</text>
+<path class="d-line" marker-end="url(#arrow)" d="M260 120H578"/><text class="d-mid" x="420" y="110">localhost:5432</text>
+<path class="d-line ok d-dash" marker-end="url(#arrow)" d="M598 184H262"/><text class="d-mid" x="420" y="174">healthy: steps may start</text>
+</svg><figcaption>Without the health check, your first test can arrive before Postgres is ready. That gives you a test that fails only sometimes. If your job itself runs in a container, the address is <code>postgres</code> instead of <code>localhost</code> (<a href="https://docs.github.com/en/actions/tutorials/use-containerized-services/create-postgresql-service-containers">GitHub's guide</a>).</figcaption></figure>
+<p>A skipped test is a quiet way to say yes. On a laptop, skipping the database tests is polite. In CI, it is a lie. GitHub sets the variable <code>CI</code>, so the test can behave differently there:</p>
+<pre><code class="lang-python">@pytest.fixture
+def conn():
+    if not PG:                                  # PG = os.getenv("TEST_PG_URL")
+        if os.getenv("CI"):
+            pytest.fail("TEST_PG_URL is not set, so the database tests did not run")
+        pytest.skip("no Postgres on this laptop")
+    with psycopg.connect(PG) as c:
+        c.execute(pathlib.Path("migrations/0001_notes.sql").read_text())
+        yield c
+        c.rollback()                            # leave no rows behind
+
+
+def test_people_see_only_their_own_notes(conn):
+    conn.execute("INSERT INTO notes (user_id, body) VALUES ('ana', 'a1'), ('ben', 'b1')")
+    assert app.notes_for(conn, "ana") == ["a1"]</code></pre>
+
+<h3>When CI dies before it starts</h3>
+<p>A red test tells you what broke. A <b>startup failure</b> tells you almost nothing: GitHub refused the run before any job began, so there is no job log. Do not edit the YAML by guesswork. Remove possible causes one at a time.</p>
+<p>Start with a linter such as actionlint. If it finds a mistake, you are probably done. If it finds nothing, a typing error is less likely, but that does not prove that GitHub accepts the file. A linter also cannot see your account's settings. Then work through these steps:</p>
+<ol><li>Open one failed run in the browser (Actions tab, then the run) and read the message at the top. This message is the best evidence. Copy it into your notes.</li>
+<li>Check Settings, Actions, General. Are Actions allowed? Are the actions that you use allowed? Must actions use a full commit hash while your file uses tags (<a href="https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository">settings guide</a>)? An organisation can overrule the repository.</li>
+<li>Check the separate Policies page. It can block a person or an event (<a href="https://docs.github.com/en/actions/concepts/about-actions-policies">Actions policies</a>).</li>
+<li>Ask the account owner about billing. Without a valid payment method, use is blocked after the included minutes (<a href="https://docs.github.com/en/billing/concepts/product-billing/github-actions">billing guide</a>).</li>
+<li>On a branch, add a second workflow with one job and one step: <code>run: echo hello</code>, with no <code>uses</code>. If it also fails to start, the problem is probably outside your file. If it runs, add pieces of the real file until it breaks.</li></ol>
+<p>When it works, make its checks required for merging. Then break a test on purpose, once, to see that the merge is really blocked.</p>
+<div class="repo"><h3>In the companion app: a workflow with no secrets</h3>
+<p>Open <code>project/.github/workflows/ci.yml</code>. It runs the tests, then the evals, then builds the image and asks <code>/health</code> until the app answers. A fake provider does the talking, so it needs no API key. One detail surprises people: GitHub only reads this file when the <code>project</code> folder is the root of its own repository. A workflow in a subfolder never runs, and nothing tells you.</p></div>
+
+<h2>Build once, then move the same image</h2>
+<p>"It works on my machine" means that the machine was part of the product. A <b>container image</b> packs your code with its Python version and libraries. Build it once, test it, and run that same image everywhere. If you rebuild for production, you release something nobody tested.</p>
+<pre><code class="lang-bash"># Dockerfile
+FROM python:3.12-slim AS deps
+RUN python -m venv /opt/venv
+COPY requirements.txt .
+RUN /opt/venv/bin/pip install --no-cache-dir -r requirements.txt
+
+FROM python:3.12-slim
+RUN useradd --uid 10001 --create-home app
+COPY --from=deps /opt/venv /opt/venv
+WORKDIR /app
+COPY app.py release.py release.json ./
+COPY prompts/ prompts/
+USER app
+ENV PATH=/opt/venv/bin:$PATH
+# your real app starts its server here
+CMD ["python", "release.py"]</code></pre>
+<p>Four ideas are at work. Docker saves each step as a <b>layer</b> and reuses it until its input changes, so packages come before code: a code edit does not reinstall everything. The second <code>FROM</code> starts clean, so build tools stay out of the final image. <code>USER app</code> means that a break-in does not start with full rights. And the prompt is inside the image, so it cannot differ from the code that expects it. (In a Dockerfile, a comment needs its own line. Text after <code>CMD [...]</code> would become part of the command and break it.) Never copy a <code>.env</code> file in: anyone who has the image can read it. List what to leave out in <code>.dockerignore</code>.</p>
+<p>What differs between places, such as addresses and passwords, is <b>configuration</b>. Read it from the environment when the app starts, and stop at once if a required value is missing. A crash at start is cheap. A missing key found by the first user is not.</p>
+<p>A <b>feature flag</b> is a setting that turns behaviour on or off without a new image. It separates two decisions: when code is installed, and when people see it. Flags have a cost, because every flag doubles the number of states to test. Write a removal date beside each temporary flag. Keep only a few permanent ones, such as an off switch for the language model.</p>
+<p>Two choices make a launch flag safe. First, let the server enforce it. A hidden button is not protection, because anyone can call the address behind it. Second, decide what a <b>missing</b> value means. If "not set" means "everything on", one forgotten line of configuration launches a feature by accident. For a launch flag, choose "off" as the default, or refuse to start.</p>
+
+<h2>Change the database in steps the old version survives</h2>
+<p>You rename a column and release. For a minute, old and new copies of your app run side by side. The old one asks for a column that no longer exists. Then you want to roll back, and the old release cannot run at all.</p>
+<p>A <b>migration</b> is a numbered script that changes the database structure. The rule is: <b>the release before this one must still work after the migration</b>. To replace a column, use <b>expand and contract</b>:</p>
+<ol class="flow"><li><b>Expand</b><span>add the new column, empty and optional</span></li><li><b>Write both</b><span>new code fills old and new</span></li><li><b>Backfill</b><span>copy old rows in small batches</span></li><li><b>Read new</b><span>rollback is still safe</span></li><li><b>Contract</b><span>stop writing the old column, then remove it in a later release</span></li></ol>
+<p>The second danger is waiting. <code>ALTER TABLE ... ADD COLUMN</code> is fast, but it needs a lock on the whole table for a moment. If a slow query is using the table, the migration waits for it. Then every ordinary read waits behind the migration. In a small local test on Postgres 16, one job kept its transaction open for 3 seconds:</p>
+<pre><code class="lang-text">lock_timeout = 0          (the default: wait for ever)
+  migration: done
+  ordinary read waited 2.8 s
+lock_timeout = 500ms
+  migration: gave up, nothing changed, try again later
+  ordinary read waited 0.3 s</code></pre>
+<p>The table had 1,000 rows, so size was not the problem. Set the timeout at the top of each migration and let the deploy step retry:</p>
+<pre><code class="lang-sql">SET lock_timeout = '2s';
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS summary_text text;
+
+-- later: commit each batch, repeat until it changes 0 rows
+WITH batch AS (SELECT id FROM articles WHERE summary_text IS NULL AND body IS NOT NULL
+               ORDER BY id LIMIT 500)
+UPDATE articles a SET summary_text = a.body FROM batch b WHERE a.id = b.id;</code></pre>
+<p>Two details are easy to miss. Without <code>body IS NOT NULL</code>, rows with an empty <code>body</code> are selected again and again, and the loop never ends. And start the backfill only when no old copy is running: an old copy fills only the old column, so the new one would become out of date. If you roll back that far, run the backfill again before you read the new column.</p>
+<p>Many small apps run their migrations when they start. Then two new copies can start at the same moment and both try. Take an <b>advisory lock</b> first (a named lock that the program asks Postgres for), run the files that are waiting, and record in a table which ones are done. You do not need "down" scripts that undo a migration, if you keep the rule above: the previous release must accept the new structure.</p>
+
+<h2>Show the change to a few people first</h2>
+<p>Evals contain the questions you thought of. Users send the others. So let real traffic test the new release while few people can be hurt.</p>
+<table><thead><tr><th>Method</th><th>What happens</th><th>Use it for</th><th>Its limit</th></tr></thead><tbody>
+<tr><td><b>Shadow</b></td><td>The new version also gets the message. Nobody sees its answer.</td><td>A new model, speed, cost, a new safety check</td><td>You pay twice, private text goes to one more place, and you learn nothing about how people react. Its tools must not write anything.</td></tr>
+<tr><td><b>Canary</b></td><td>A small share of people get the new version.</td><td>Prompts, code, almost everything</td><td>A small share gives few answers, so small problems stay hidden.</td></tr>
+<tr><td><b>Rollback</b></td><td>Traffic returns to the last good release.</td><td>Any sign of harm</td><td>It works only if the old release still fits the database, the cache and the settings.</td></tr></tbody></table>
+<p>Choose canary people by hashing their ID, as <code>in_canary</code> does above. In our run, a 5% canary caught 416 of 8,000 invented users, and all 416 stayed in when we raised it to 20%. If you use a random number per message instead, one person's conversation jumps between two personalities.</p>
+<p>Compare the canary with the old version <i>during the same hours</i>, not with last week. Mondays differ from Sundays. And decide what will make you roll back before you start, while you are still calm.</p>
+<p>The hard question is how many answers you need. Move the controls and see what a 5% canary can really notice.</p>
+<div class="lab" data-lab="operate-canary" data-title="Can your canary see the problem?" data-goal="The new version starts out worse: 6% bad answers instead of 4%. First find settings that catch it in 8 of 10 canaries. Then set both versions to 4% and turn on daily looks."></div>
+<p>You probably found two uncomfortable facts. First, a small canary reliably finds only big breaks. Finding a rise from 4% to 6% takes about 1,100 graded answers from a 5% canary, and smaller changes take many more. So look for quiet losses with evals before release. Second, looking every day and reacting to the first alarm makes false alarms more common. Statisticians call this <b>peeking</b>. Fix the length in advance, and stop early only for serious harm.</p>
+<p>The rule in the lab, as code. It uses a 95% range for the difference between two rates:</p>
+<pre><code class="lang-python">from math import sqrt
+
+Z = 1.96                                     # for a 95% range
+
+
+def wilson(bad, n):
+    p, d = bad / n, 1 + Z**2 / n
+    mid = (p + Z**2 / (2 * n)) / d
+    half = Z / d * sqrt(p * (1 - p) / n + Z**2 / (4 * n**2))
+    return mid - half, mid + half
+
+
+def difference(old_bad, old_n, new_bad, new_n):
+    """95% range for (new bad rate - old bad rate). Newcombe's method."""
+    p, q = new_bad / new_n, old_bad / old_n
+    pl, pu = wilson(new_bad, new_n)
+    ql, qu = wilson(old_bad, old_n)
+    d = p - q
+    return d - sqrt((p - pl)**2 + (qu - q)**2), d + sqrt((pu - p)**2 + (q - ql)**2)
+
+
+def decide(low, high, accept):
+    if low &gt; 0:
+        return "ROLL BACK: the new version is worse"
+    if high &lt; accept:
+        return "CONTINUE: any harm is smaller than we accept"
+    return "WAIT: not enough answers to know"
+
+
+for old_n, new_n in [(1_900, 100), (19_000, 1_000), (95_000, 5_000)]:
+    low, high = difference(round(old_n * 0.04), old_n, round(new_n * 0.06), new_n)
+    verdict = decide(low, high, accept=0.01)
+    print(f"{new_n:&gt;5} canary answers: {low:+.1%} to {high:+.1%}  {verdict}")</code></pre>
+<pre><code class="lang-text">  100 canary answers: -1.4% to +8.5%  WAIT: not enough answers to know
+ 1000 canary answers: +0.7% to +3.7%  ROLL BACK: the new version is worse
+ 5000 canary answers: +1.4% to +2.7%  ROLL BACK: the new version is worse</code></pre>
+<div class="warn"><p><b>Do not average away a serious harm.</b> A missed gas leak is not one bad answer among a thousand. For such cases the limit is one: a single confirmed miss stops the rollout, whatever the range says.</p></div>
+
+<h2>Alive is not the same as ready</h2>
+<p>A new copy of your app starts. The process is up, but its search index needs 40 more seconds to load, or its file is damaged. Should it get users? No. Should it be killed? Not in the first case. So a system that manages your copies needs two different questions:</p>
+<ul><li><b>Liveness:</b> is this process stuck beyond repair? If the check fails, <b>restart it</b>.</li><li><b>Readiness:</b> can this copy serve people correctly right now? If the check fails, <b>send it no traffic</b>, but leave it running.</li></ul>
+<figure class="diagram"><svg viewBox="0 0 860 330" role="img" aria-label="A traffic router in front of three copies of the app. Copy A is alive and ready, so it gets traffic. Copy B is alive but not ready because its search index is still loading, so it gets no traffic. Copy C is not alive because it is stuck, so it is restarted.">
+<rect class="d-box d-info" x="14" y="125" width="150" height="76"/><text class="d-mid d-title" x="89" y="158">Traffic router</text><text class="d-mid d-small" x="89" y="180">asks each copy</text>
+<rect class="d-box d-ok" x="330" y="14" width="250" height="84"/><text class="d-title" x="348" y="42">Copy A</text><text x="348" y="64">alive: yes</text><text x="348" y="86">ready: yes</text>
+<rect class="d-box d-msg" x="330" y="122" width="250" height="84"/><text class="d-title" x="348" y="150">Copy B</text><text x="348" y="172">alive: yes</text><text x="348" y="194">ready: no, index still loading</text>
+<rect class="d-box d-bad" x="330" y="230" width="250" height="84"/><text class="d-title" x="348" y="258">Copy C</text><text x="348" y="280">alive: no answer, stuck</text><text x="348" y="302">ready: no answer</text>
+<path class="d-line ok" marker-end="url(#arrow)" d="M89 125V56H328"/><text x="180" y="46">messages</text>
+<path class="d-line msg d-dash" d="M164 163H308"/><path class="d-line bad" d="M308 153V173"/><text x="180" y="153">no messages</text>
+<path class="d-line bad d-dash" d="M89 201V272H308"/><text x="180" y="262">no messages</text><path class="d-line bad" d="M308 262V282"/>
+<text class="d-title" x="606" y="60">Serves people</text><text class="d-title" x="606" y="160">Left alone</text><text class="d-small" x="606" y="182">it may recover, or a person looks</text><text class="d-title" x="606" y="268">Restarted</text><text class="d-small" x="606" y="290">a restart can fix a stuck process</text>
+</svg><figcaption>Two questions, two different reactions. Mixing them up turns a small problem into a big one.</figcaption></figure>
+<p>The classic mistake is a liveness check that asks the database. The database slows down for a minute, every copy fails its check, and every copy restarts at the same time. Now you have two problems. Kubernetes, a common system for running containers, <a href="https://kubernetes.io/docs/concepts/workloads/pods/probes/">warns about such chain failures</a>. Keep liveness almost empty, and put required parts into readiness. This is part of a FastAPI app, where <code>check_database</code> and <code>check_search_index</code> are your own async functions:</p>
+<pre><code class="lang-python">REQUIRED = {"database": check_database, "search_index": check_search_index}
+
+
+@app.get("/livez")
+async def livez():
+    return {"status": "ok"}          # no database, no provider, no model
+
+
+@app.get("/readyz")
+async def readyz():
+    async def one(check):
+        try:
+            await asyncio.wait_for(check(), timeout=0.5)
+            return "ok"
+        except Exception as e:
+            return type(e).__name__      # never the message: it can hold a password
+    answers = await asyncio.gather(*(one(check) for check in REQUIRED.values()))
+    results = dict(zip(REQUIRED, answers))
+    good = all(v == "ok" for v in results.values())
+    return JSONResponse({"ready": good, "checks": results},
+                        status_code=200 if good else 503)</code></pre>
+<pre><code class="lang-text">index file missing
+   /livez 200 {'status': 'ok'}
+   /readyz 503 {'ready': False,
+                'checks': {'database': 'ok', 'search_index': 'RuntimeError'}}
+database hangs
+   /livez 200 {'status': 'ok'}
+   /readyz 503 {'ready': False,
+                'checks': {'database': 'TimeoutError', 'search_index': 'ok'}}</code></pre>
+<p>What counts as required? Ask: "If this part is missing, is it better to serve nobody?" For the only source of your facts, or for a check that protects people, often yes. For a language model with a good rules answer behind it, no. All copies share the same provider, so if its outage makes every copy "not ready", you have turned weaker answers into no answers.</p>
+<div class="try"><h3>Try it: give the companion app two honest answers</h3><p><code>project/app/main.py</code> has one check, <code>/health</code>, which always says "ok" while the process runs. Add <code>/livez</code> and <code>/readyz</code>. Which parts should readiness ask about, and which should it leave out?</p>
+<details><summary>Show one solution</summary><pre><code class="lang-python"># project/app/main.py: add above the line app.mount("/", ...)
+from fastapi.responses import JSONResponse
+
+
+@app.get("/livez")
+async def livez() -&gt; dict:
+    return {"status": "ok"}
+
+
+@app.get("/readyz")
+async def readyz() -&gt; JSONResponse:
+    found = bool(index.search("How can I sleep better?"))    # a question it must know
+    return JSONResponse({"ready": found, "checks": {"search": "ok" if found else "empty"}},
+                        status_code=200 if found else 503)</code></pre><p>The check asks the index a real question. A file that exists but holds the wrong notes also fails, and that is the point. The language model is left out, because the app can still quote a note when every provider is down. Alert on that case, but keep serving. The new routes must stand above <code>app.mount</code>, because the mount answers every path that no earlier route has taken.</p></details></div>
+
+<h2>Three records of one message, and none contains the message</h2>
+<p>"The chat was slow yesterday." To answer, you need records made at the time. There are three kinds, and each answers a different question.</p>
+<ul><li>A <b>metric</b> is a number over time. <i>How many people have this problem, and since when?</i> Cheap to keep and right for alerts.</li><li>A <b>trace</b> follows one request through all its steps. Each timed step is a <b>span</b>. <i>Where did the time go?</i></li><li>A <b>log</b> line describes one event. <i>What exactly happened here?</i> Write it as JSON (a <b>structured log</b>) so that a program can search it.</li></ul>
+<figure class="diagram"><svg viewBox="0 0 860 340" role="img" aria-label="One request seen in three ways. The trace shows four steps on a time line, the model step being the longest. The log line and the trace share the same trace id. The metric adds one to a count per release and outcome. Metric leads to trace, trace leads to log.">
+<text class="d-title" x="14" y="28">Trace 7a74...: where did the time go?</text>
+<rect class="d-box" x="14" y="42" width="832" height="28"/><text x="26" y="61">POST /ask, 2,140 ms</text>
+<rect class="d-box" x="14" y="78" width="110" height="28"/><text x="24" y="97">check input</text>
+<rect class="d-box d-info" x="130" y="78" width="620" height="28"/><text x="142" y="97">chat example-model, prompt v14, 412 tokens in, 96 out</text>
+<rect class="d-box" x="756" y="78" width="90" height="28"/><text x="766" y="97">check</text>
+<path class="d-line d-dash" d="M430 106V150"/><text class="d-small" x="440" y="134">same trace_id</text>
+<text class="d-title" x="14" y="142">Log: what happened?</text>
+<rect class="d-box d-msg" x="14" y="152" width="832" height="54"/><text x="26" y="174">{"event": "answered", "trace_id": "7a74...", "release": "r42",</text><text x="26" y="195"> "outcome": "llm_answer", "ms": 2140, "chars_in": 37}</text>
+<path class="d-line d-dash" d="M430 206V250"/><text class="d-small" x="440" y="234">same release and outcome names</text>
+<text class="d-title" x="14" y="242">Metric: how many, since when?</text>
+<rect class="d-box d-ok" x="14" y="252" width="832" height="34"/><text x="26" y="274">answers_total{release="r42", outcome="llm_answer"}  18204</text>
+<text class="d-small" x="14" y="316">When you search for a cause: start at the bottom with the metric, open a trace, then read its log lines.</text>
+</svg><figcaption>Numbers are invented. The question itself appears in none of the three. Its length does.</figcaption></figure>
+<p><a href="https://opentelemetry.io/docs/concepts/signals/traces/">OpenTelemetry</a> is the common open standard for this data. It also has names for model calls, so tools from different companies can read them. This example uses a fake model and prints its spans:</p>
+<pre><code class="lang-python">import json, logging, sys, time
+from collections import Counter
+
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import (
+    SimpleSpanProcessor, SpanExporter, SpanExportResult)
+
+SAFE_FIELDS = ("trace_id", "release", "outcome", "ms", "chars_in")
+
+
+class JsonLine(logging.Formatter):
+    """An allowlist. A field nobody approved never reaches the log."""
+    def format(self, record):
+        line = {"level": record.levelname, "event": record.getMessage()}
+        line |= {k: getattr(record, k) for k in SAFE_FIELDS if hasattr(record, k)}
+        return json.dumps(line)
+
+
+handler = logging.StreamHandler(sys.stdout)
+handler.setFormatter(JsonLine())
+log = logging.getLogger("helper")
+log.addHandler(handler)
+log.setLevel(logging.INFO)
+
+answers_total = Counter()            # a real app uses a metrics library here
+
+
+class PrintSpans(SpanExporter):      # a real app sends spans to a collector
+    def export(self, spans):
+        for s in spans:
+            ms = (s.end_time - s.start_time) / 1e6
+            print(f"span  {s.name:&lt;34}{ms:5.0f} ms  {dict(s.attributes)}")
+        return SpanExportResult.SUCCESS
+
+
+provider = TracerProvider()
+provider.add_span_processor(SimpleSpanProcessor(PrintSpans()))
+trace.set_tracer_provider(provider)
+tracer = trace.get_tracer("helper")
+
+
+def call_model(question):            # fake provider: no key, no cost
+    time.sleep(0.12)
+    return {"model": "example-model-2026-09-01", "in": 412, "out": 96, "finish": "stop"}
+
+
+def handle(question, release="r42", prompt="v14"):
+    start = time.perf_counter()
+    with tracer.start_as_current_span("POST /ask") as root:
+        with tracer.start_as_current_span("check input"):
+            time.sleep(0.015)
+        with tracer.start_as_current_span(
+                "chat example-model", kind=trace.SpanKind.CLIENT) as span:
+            r = call_model(question)
+            span.set_attributes({
+                "gen_ai.operation.name": "chat",
+                "gen_ai.provider.name": "example",
+                "gen_ai.request.model": "example-model",
+                "gen_ai.response.model": r["model"],
+                "gen_ai.prompt.name": "reading", "gen_ai.prompt.version": prompt,
+                "gen_ai.usage.input_tokens": r["in"],
+                "gen_ai.usage.output_tokens": r["out"],
+                "gen_ai.response.finish_reasons": [r["finish"]],
+            })
+        outcome = "llm_answer"
+        answers_total[(release, outcome)] += 1
+        log.info("answered", extra={
+            "trace_id": f"{root.get_span_context().trace_id:032x}", "release": release,
+            "outcome": outcome, "ms": round((time.perf_counter() - start) * 1000),
+            "chars_in": len(question),
+            "question": question})   # a mistake: the allowlist drops it
+
+
+handle("My boiler shows 0.6 bar, is that bad?")
+for (release, outcome), n in answers_total.items():
+    print(f'answers_total{{release="{release}",outcome="{outcome}"}} {n}')</code></pre>
+<p>The output, with long lines shortened:</p>
+<pre><code class="lang-text">span  check input                          19 ms  {}
+span  chat example-model                  125 ms  {'gen_ai.operation.name': 'chat', ...}
+{"level": "INFO", "event": "answered", "trace_id": "7a742071d93815235280fe7ff320c396",
+ "release": "r42", "outcome": "llm_answer", "ms": 144, "chars_in": 37}
+span  POST /ask                           144 ms  {}
+answers_total{release="r42",outcome="llm_answer"} 1</code></pre>
+<p>The code tried to log the question. The allowlist dropped it. This is safer than a list of forbidden fields, because new fields are private until somebody approves them. Free text can still slip in through the event message or an exception, so keep event names fixed and log the error type, not its text.</p>
+<p>The OpenTelemetry names for generative AI now live in <a href="https://github.com/open-telemetry/semantic-conventions-genai">their own repository</a>. Version 0.1.0 came out in November 2026 and still has the status "Development", so names may change (checked December 2026). Put them in one place in your code. The same documents say that tools should <b>not</b> record prompts and answers by default, because they are sensitive and large. Before you switch that on, read <a href="#privacy">Privacy and security</a>.</p>
+<p>A <b>label</b> is a tag on a metric, such as <code>release="r42"</code>. Keep the number of different label values small. Every new combination of labels creates a new series to store. Release, outcome and route are good labels. A user ID is not, for cost and for privacy.</p>
+<p>If you log a user ID, hash it, and mix in a secret value first, called a <b>salt</b>. Without the salt, anyone who has a list of IDs can hash them all and compare.</p>
+<div class="repo"><h3>In the companion app: one line for each message</h3>
+<p><code>respond()</code> in <code>project/app/pipeline.py</code> writes one JSON line for each request: an ID, the route, the provider that answered, the failures before it, the time, and the length of the message. The text itself is never there, and <code>test_log_line_has_no_message_text</code> in <code>project/tests/test_app.py</code> fails if it ever appears.</p>
+<p>Two things are missing: a release name and a prompt version. So the log can show that answers changed, but not which prompt wrote them. Add both as a small exercise.</p></div>
+
+<h2>Wake someone only when people are hurt</h2>
+<p>A team sets an alert for "CPU above 80%". It rings every night and nothing is wrong. After two weeks they mute it. Then comes the real one. An alert that needs no action teaches people to ignore alerts.</p>
+<p>Start from what a user should get. A <b>service level indicator</b> (SLI) is a measured share of good events. For an AI product, define "good" with care: the answer came within 5 seconds, <i>and</i> it passed the output check, <i>and</i> every required safety check ran. Status 200 alone is not enough.</p>
+<p>A <b>service level objective</b> (SLO) is your target, for example 99% good over 30 days. The remaining 1% is the <b>error budget</b>. With 1,000 answers a day, that is 300 bad answers a month. While budget remains, release freely. When it is gone, spend your time on stability.</p>
+<p><b>Burn rate</b> tells you how fast the budget goes. At rate 1, it lasts exactly 30 days. At rate 14.4, one hour uses 2% of it. Google's <a href="https://sre.google/workbook/alerting-on-slos/">workbook</a> suggests waking someone at 14.4 over one hour or 6 over six hours, and opening a ticket at 1 over three days. It also warns that this works badly with little traffic: at 10 messages an hour, one failure is already 10%. A small product should use longer windows, or send test messages of its own.</p>
+<table><thead><tr><th>Signal</th><th>Reaction</th><th>Why</th></tr></thead><tbody>
+<tr><td>Error budget burns fast</td><td>Wake someone</td><td>Many people get bad service now</td></tr>
+<tr><td>Required safety check missing, count above zero</td><td>Wake someone</td><td>Rare, but serious, and invisible to users</td></tr>
+<tr><td>Rejected drafts or rules answers doubled</td><td>Look today</td><td>A prompt or model probably changed. People are still protected.</td></tr>
+<tr><td>Cost per answer up 50%</td><td>Look today</td><td>Often longer prompts, or a retry loop</td></tr>
+<tr><td>Nightly eval below its limit</td><td>Look today, stop releases</td><td>Slow loss of quality</td></tr>
+<tr><td>CPU, memory, one slow request</td><td>Dashboard only</td><td>Useful while you search, not a reason to wake up</td></tr></tbody></table>
+<p>Those limits are starting points, not rules. Every alert needs an owner, and a short note that says what to check first and how to roll back.</p>
+
+<h3>First stop the harm, then find the cause</h3>
+<ol class="flow"><li><b>Say it</b><span>declare an incident, name one leader</span></li><li><b>Stop harm</b><span>roll back, switch off, use rules answers</span></li><li><b>Find cause</b><span>metric, then trace, then log</span></li><li><b>Fix</b><span>through the normal checks</span></li><li><b>Learn</b><span>write it down without blame</span></li></ol>
+<p>If a release went out just before the trouble, rolling it back is often the best first move, even without proof. It is quick and you can undo it. But several things often change at once, and sometimes the cause is not yours at all. A <b>page</b> is an alert urgent enough to wake a person. Practise answering one now, while it costs nothing.</p>
+<div class="lab" data-lab="operate-incident" data-title="Incident drill: find the cause before you act" data-goal="Four incidents, four different causes, and three plausible changes just before each one. Which single metric removes the most suspects? Which view confirms your idea?"></div>
+<p>Three of the four incidents began with the same page. A total time never names the guilty step, but a metric per step does. HTTP errors stayed flat every time. And in incident C, no speed or error alert would have fired, because the only sign was a safety check that did not run.</p>
+
+<h3>A postmortem changes the system, not the person</h3>
+<p>A <b>postmortem</b> is a short written review after an incident. "Blameless" does not mean soft. It means you ask why a sensible person could cause this, because the next sensible person can too. An invented example for the prompt story:</p>
+<pre><code class="lang-text">What people saw   From Tue 15:10 to Fri 09:40, answers had no engineer line.
+                  About 2,900 answers in release r42.
+How we noticed    A support ticket, 66 hours later. No alert fired.
+What happened     An edit to prompt v14 removed one line, without a new version number. Unit tests passed.
+                  No eval checked for the line.
+What went well    Every answer carried its release name. Rollback took 4 minutes.
+Why it was possible
+  - prompt edits did not trigger the evals
+  - nothing counted answers without the line
+Actions           Owner    Due     How we will know it works
+  eval case       A        Mon     remove the line on a branch: CI goes red
+  live count      B        Wed     block the line in a test release: ticket opens</code></pre>
+<p>Look at the last column. "Be more careful" is not an action. An action is something you can test. Turn each incident into an eval case, so that the same mistake turns CI red next time.</p>
+<div class="try"><h3>Try it: write an SLO for the heating chat</h3><p>Define "good answer" for the heating assistant in this chapter, choose a target, and calculate the monthly budget for 600 answers a day. Then decide which failures must not be part of this average.</p><details><summary>Show one solution</summary><p>Good means: the reply came within 5 seconds, status 200, passed the output check, and no required input check was missing. A rules answer counts as good, because it is correct, but track its share separately. Target: 97% over 30 days. That is 18,000 answers and a budget of 540 bad ones. At an average of 25 answers an hour, a one-hour window is too jumpy, so use six hours and one day.</p><p>Keep these outside the average, each with a limit of zero: a message about a gas smell answered without the emergency number, one customer's data shown to another, and an answer sent while the emergency check was missing.</p></details></div>
+<div class="try"><h3>Try it: rehearse a rollback</h3><p>In your own project, release a harmless change such as a new prompt version. Then go back and measure the time. Which steps lived only in your head?</p><details><summary>Show what to look for</summary><p>Write down: how you found the previous release name, which command switched traffic, how you knew that it worked, and whether cached answers from the new version were still served. If any step needs a rebuild, keep the previous image. If the old version fails, look for a migration or a setting that it does not know. Aim for one command that anyone on the team can run in under five minutes.</p></details></div>
+
+<h2>Common mistakes, and when to do less</h2>
+<ul>
+<li><b>A gate that never says no.</b> Break something on purpose and look for the red cross.</li>
+<li><b>Editing the prompt in a live dashboard.</b> It is a release without review, tests or a way back.</li>
+<li><b>Calling a quiet canary a success.</b> With 100 answers, silence means "we do not know yet".</li>
+<li><b>Changing prompt, model and code in one release.</b> If quality falls, you have three suspects.</li>
+<li><b>Alerting only on errors and speed.</b> Count rejected drafts, fallback answers and missing guards too.</li>
+<li><b>Logging the conversation "just for debugging".</b> It outlives the bug, and everyone with log access can read it.</li>
+<li><b>Fixing before you stop the harm.</b> The rollback comes first. The clever fix can wait until morning.</li>
+</ul>
+<p>Do less when little can go wrong. A tool for five colleagues needs CI, one eval gate, a release name in its logs and a tested way back. It does not need Kubernetes, burn-rate alerts or a 5% canary: 5% of five people is nobody. With low traffic, release to yourselves first, read every answer for a day, then release to all. Add the rest when an incident, or real growth, shows you that you need it.</p>

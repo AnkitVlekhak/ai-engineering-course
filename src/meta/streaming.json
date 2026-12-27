@@ -1,0 +1,257 @@
+{
+ "promise": "Streaming makes a slow answer feel fast, and it can put unchecked text in front of a person. Learn to build it, to keep it alive through real networks, and to stream only what you have checked.",
+ "minutes": 55,
+ "prereqs": [
+  "python-async",
+  "model-apis"
+ ],
+ "outcomes": [
+  "Explain why streaming changes time to first text but not total time",
+  "Read and write the Server-Sent Events format by hand, and choose between SSE and a WebSocket",
+  "Build a FastAPI streaming endpoint and a client that survives chunks cut mid-character and mid-event",
+  "Handle the five production failures: client leaves, proxy buffering, idle timeouts, errors after status 200, and cut streams",
+  "Design a safe stream with status events, checked sentences, and a final event that replaces the screen",
+  "Decide when an answer should not be streamed at all"
+ ],
+ "quiz": [
+  {
+   "q": "On your laptop the answer appears word by word. In production the same build shows nothing for 8 seconds, then the whole answer at once. What do you check first?",
+   "options": [
+    "Whether the model provider is slower from the production region",
+    "Whether the browser's fetch reader is supported in production",
+    "Whether a proxy or middleware between server and browser is buffering the response",
+    "Whether the server has too few worker processes for the load"
+   ],
+   "answer": 2,
+   "why": "Text arriving all at once after the full wait is the mark of buffering: something collects the body before passing it on. nginx does this by default unless the response says X-Accel-Buffering: no. A slow provider would delay the first word but the words would still arrive one by one."
+  },
+  {
+   "q": "Users on trains report answers that stop in the middle of a sentence. The app shows no error. Which change lets the client detect this?",
+   "options": [
+    "Send a final done event and treat any stream that ends without it as failed",
+    "Send a heartbeat comment every 15 seconds while the model is writing",
+    "Raise the read timeout on the client from 30 seconds to 120 seconds",
+    "Switch the endpoint from Server-Sent Events to a WebSocket connection"
+   ],
+   "answer": 0,
+   "why": "No error means the stream ended politely but early, so the read loop finished as if the answer were complete. A broken connection often raises an error, but you cannot rely on that. An explicit end marker lets the client tell the cases apart. Heartbeats help keep a quiet connection open, but they cannot tell you that the answer was complete."
+  },
+  {
+   "q": "Your endpoint has sent status 200 and four sentences. Then the provider connection dies. What should the server do?",
+   "options": [
+    "Change the response status to 502 so the client's error handling runs",
+    "Close the connection at once so the client's fetch call rejects",
+    "Send the provider's error message as text so the user knows what happened",
+    "Send a safe final text, an error event with a short code, and a done event that says error"
+   ],
+   "answer": 3,
+   "why": "The status line left with the first bytes and cannot be changed, so the error has to travel inside the stream as an event the client understands. The fetch call resolved when the headers arrived, so it can no longer reject, and a stream that just ends can look complete. Provider error text can expose internal details."
+  },
+  {
+   "q": "A renovation quote lists materials and a total price that your code recomputes from the whole list. Product asks for sentence-by-sentence streaming here. What do you propose?",
+   "options": [
+    "Stream checked sentences and let the final event fix the total if needed",
+    "Wait for the whole answer, and send status events so the wait is not blank",
+    "Stream raw tokens, since totals are numbers and not a safety concern",
+    "Stream sentences but hide every sentence that contains a number"
+   ],
+   "answer": 1,
+   "why": "The rule needs the whole answer, so no sentence check can pass or fail it. Streaming and then replacing means people read a wrong total first. Status events remove the blank screen without showing unverified text."
+  },
+  {
+   "q": "Some phone users see a replacement symbol inside Hindi words, but only now and then. The server sends correct UTF-8. What is the most likely bug?",
+   "options": [
+    "The server forgot charset=utf-8 in the Content-Type header",
+    "The JSON encoder escaped the Hindi characters incorrectly",
+    "The client decodes each network chunk on its own, so a character cut across two chunks breaks",
+    "The model produced invalid characters that the output check missed"
+   ],
+   "answer": 2,
+   "why": "A Hindi letter is three bytes in UTF-8. When a chunk ends between those bytes and each chunk is decoded alone, both halves become replacement marks. It is occasional because it depends on where the network cuts. A streaming decoder keeps the half character for the next chunk."
+  },
+  {
+   "q": "A dashboard shows provider time to first token of 300 ms. The team tells support that users see text in 300 ms. The app streams checked sentences. What is wrong with the claim?",
+   "options": [
+    "Nothing, as long as the provider number is measured at the 95th percentile",
+    "Time to first token includes the network, so the real number is lower",
+    "Checked sentences are sent as one event, so the number should be the total time",
+    "Users see text only after the first full sentence has arrived and passed its check"
+   ],
+   "answer": 3,
+   "why": "With checked sentences the first visible text needs every token of sentence one plus the check time. That can be several times the provider's first-token time. Measure time to first text on screen. It is still far less than the total time, so the third option overcorrects."
+  },
+  {
+   "q": "A frontend developer wants to use the browser's EventSource for chat, sending the question as a JSON body with an Authorization header. What do you tell them?",
+   "options": [
+    "EventSource supports POST if you pass a method option to the constructor",
+    "EventSource can only send a GET with no body or custom headers, so use fetch and read the body stream",
+    "EventSource works, but only when the server enables HTTP/2",
+    "EventSource is fine if the question is moved into a custom request header"
+   ],
+   "answer": 1,
+   "why": "The EventSource constructor takes a URL and a withCredentials option, nothing else. Putting a private question in a URL also leaks it into logs. HTTP/2 lifts the six-connection limit but does not add POST or headers."
+  },
+  {
+   "q": "Your bill includes output tokens for answers where the user closed the tab early. The endpoint starts generation with asyncio.create_task and reads results from a queue. What is the fix?",
+   "options": [
+    "Cancel that task in a finally block of the generator, so a disconnect stops the provider call",
+    "Lower max_tokens so that abandoned answers cost less on average",
+    "Add a heartbeat so the server notices the closed connection sooner",
+    "Move generation into a thread pool so it does not block the event loop"
+   ],
+   "answer": 0,
+   "why": "The framework cancels your generator when the client leaves, but a task you created yourself keeps running until you cancel it. A finally block is the place. Lowering max_tokens only shrinks the waste and also cuts good answers short."
+  }
+ ],
+ "cards": [
+  {
+   "term": "Streaming",
+   "def": "Sending an answer in pieces while the model is still writing it. The total time stays the same; the wait before the first text gets shorter."
+  },
+  {
+   "term": "Time to first token (TTFT)",
+   "def": "Time from sending a request until the first piece of the answer comes back. What users feel is time to first text on screen, which also includes your own checks."
+  },
+  {
+   "term": "Server-Sent Events (SSE)",
+   "def": "A plain-text format for a long HTTP response. Lines of 'field: value', with a blank line ending each event. Content type text/event-stream, always UTF-8."
+  },
+  {
+   "term": "Event (frame)",
+   "def": "One complete message in an SSE stream: its lines up to and including the blank line. A half event is never acted on."
+  },
+  {
+   "term": "Network chunk",
+   "def": "A run of bytes as the network happens to deliver it. Chunk edges do not match event edges, and can even fall inside one character."
+  },
+  {
+   "term": "Heartbeat",
+   "def": "A comment line (starting with a colon) sent during quiet periods so proxies do not close an idle connection. Receivers ignore it."
+  },
+  {
+   "term": "End marker",
+   "def": "A last event that says the answer is complete. Without it, a stream that ended early can look the same as a finished answer."
+  },
+  {
+   "term": "In-band error",
+   "def": "An error sent as an event inside the stream, because the HTTP status was already sent as 200 and cannot be changed."
+  },
+  {
+   "term": "Proxy buffering",
+   "def": "A proxy collects the response before passing it on, so streamed text arrives all at once. Turned off per response for nginx with X-Accel-Buffering: no."
+  },
+  {
+   "term": "EventSource",
+   "def": "The browser's built-in SSE client. It parses and reconnects for you, but can only send a GET with no body or custom headers, so chat usually uses fetch."
+  },
+  {
+   "term": "WebSocket",
+   "def": "A connection where both sides can send messages at any time. Needed for voice or live collaboration; more than a one-question, one-answer chat needs."
+  },
+  {
+   "term": "Status event",
+   "def": "A short fixed message such as 'checking' sent before or between answer text. It removes the blank screen with zero content risk."
+  },
+  {
+   "term": "Checked sentence streaming",
+   "def": "Hold model tokens until a sentence is complete, run the output check on it, then send it. One failed check stops all further sentences."
+  },
+  {
+   "term": "Final event",
+   "def": "The event that carries the whole checked answer, or a safe fallback, and replaces whatever was shown. Only this text is saved."
+  }
+ ],
+ "links": [
+  {
+   "title": "HTML Standard: Server-sent events",
+   "url": "https://html.spec.whatwg.org/multipage/server-sent-events.html",
+   "type": "docs",
+   "level": "advanced",
+   "why": "The source of truth for the wire format, parsing rules, reconnection and the EventSource constructor. Read the parsing section when you write or review a parser."
+  },
+  {
+   "title": "MDN: Using server-sent events",
+   "url": "https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events",
+   "type": "docs",
+   "level": "beginner",
+   "why": "A short, friendly tour of the event format, fields, comment lines and the six-connection limit. Read it first if SSE is new to you."
+  },
+  {
+   "title": "MDN: Using readable streams",
+   "url": "https://developer.mozilla.org/en-US/docs/Web/API/Streams_API/Using_readable_streams",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "Explains getReader(), read() and cancelling a fetch with AbortController. Read it before writing the browser side of a stream."
+  },
+  {
+   "title": "FastAPI: Custom response, StreamingResponse",
+   "url": "https://fastapi.tiangolo.com/advanced/custom-response/",
+   "type": "docs",
+   "level": "beginner",
+   "why": "The official StreamingResponse section, including the warning that a generator with no await cannot be cancelled."
+  },
+  {
+   "title": "FastAPI: Server-Sent Events tutorial",
+   "url": "https://fastapi.tiangolo.com/tutorial/server-sent-events/",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "Shows EventSourceResponse, added in FastAPI 0.135.0, which adds a 15 second ping and the no-buffering headers for you. Read it when you upgrade FastAPI."
+  },
+  {
+   "title": "nginx: ngx_http_proxy_module",
+   "url": "https://nginx.org/en/docs/http/ngx_http_proxy_module.html",
+   "type": "docs",
+   "level": "advanced",
+   "why": "Look up proxy_buffering, X-Accel-Buffering and proxy_read_timeout here when a stream works locally and not in production."
+  },
+  {
+   "title": "Anthropic: Streaming messages",
+   "url": "https://platform.claude.com/docs/en/build-with-claude/streaming",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "A real provider stream described event by event, including ping events, error events in the middle of a stream, and recovery advice."
+  },
+  {
+   "title": "OpenAI: Streaming API responses",
+   "url": "https://developers.openai.com/api/docs/guides/streaming-responses",
+   "type": "docs",
+   "level": "intermediate",
+   "why": "Shows semantic stream events and says plainly to keep streamed text provisional until the completed event. It also notes that streaming makes moderation harder."
+  },
+  {
+   "title": "Simon Willison: How streaming LLM APIs work",
+   "url": "https://til.simonwillison.net/llms/streaming-llm-apis",
+   "type": "article",
+   "level": "beginner",
+   "why": "Raw curl output from three providers side by side, plus small Python and JavaScript parsers. The fastest way to see that it is all just text lines."
+  },
+  {
+   "title": "Julia Evans: Server-sent events, a simple way to stream events from a server",
+   "url": "https://jvns.ca/blog/2021/01/12/day-36--server-sent-events-are-cool--and-a-fun-bug/",
+   "type": "article",
+   "level": "beginner",
+   "why": "A short debugging story where middleware held back every event until the end. Read it to recognise the buffering symptom."
+  },
+  {
+   "title": "Nielsen Norman Group: Response times, the 3 important limits",
+   "url": "https://www.nngroup.com/articles/response-times-3-important-limits/",
+   "type": "article",
+   "level": "beginner",
+   "why": "Explains the 0.1, 1 and 10 second limits, and why people need feedback during longer waits. Read it when you set a target for time to first text."
+  },
+  {
+   "title": "High Performance Browser Networking: Server-Sent Events",
+   "url": "https://hpbn.co/server-sent-events-sse/",
+   "type": "book",
+   "level": "intermediate",
+   "why": "Ilya Grigorik's free book chapter on SSE: the protocol, reconnection, limits and when a proxy gets in the way. From 2013, and the basics have not changed."
+  },
+  {
+   "title": "Hussein Nasser: Server-Sent Events Crash Course",
+   "url": "https://www.youtube.com/watch?v=4HlNv1qpZFY",
+   "type": "video",
+   "level": "beginner",
+   "why": "A 30 minute video that compares SSE with plain HTTP and WebSockets, builds a code example from minute 9, and covers pros and cons from minute 18."
+  }
+ ]
+}
